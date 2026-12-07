@@ -8,8 +8,16 @@
   <b>Unlock once. Edit, rotate, or review a whole agenix repository.</b>
 </p>
 
-agekit manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3 and Git as external tools. Nix is only needed for Nix rules. The 1Password CLI is optional.
+<p align="center">
+  <a href="https://basnijholt.github.io/agekit/">Documentation</a> ·
+  <a href="https://github.com/basnijholt/agekit/actions/workflows/ci.yml"><img src="https://github.com/basnijholt/agekit/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
+<!-- SECTION:intro:START -->
+agekit manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3 and Git as external tools. Nix is only needed for Nix rules. The 1Password CLI is optional.
+<!-- SECTION:intro:END -->
+
+<!-- SECTION:quickstart:START -->
 ## 30-second start
 
 From a trusted Git checkout, run the installed `agekit` command, or use `scripts/agekit` from a local agekit checkout (requires `uv`). To install locally: `uv tool install /path/to/agekit`.
@@ -44,7 +52,9 @@ agekit doctor                 # Check tools, rules, recipients, and Git settings
 agekit edit app/token app/config
 agekit check                  # Authenticate all existing rule files with one unlock.
 ```
+<!-- SECTION:quickstart:END -->
 
+<!-- SECTION:workflow:START -->
 ```mermaid
 flowchart LR
     K[Personal PQ identity] --> P[Public recipient]
@@ -56,7 +66,9 @@ flowchart LR
     R --> C[Ciphertexts]
     S --> C
 ```
+<!-- SECTION:workflow:END -->
 
+<!-- SECTION:commands:START -->
 ## Commands
 
 | Command | Unlocks | Use it to |
@@ -73,7 +85,9 @@ flowchart LR
 | `exec -- CMD [ARGS...]` / `shell` | 1 | Reuse an unlocked identity in a command tree or an interactive shell. |
 
 Use `agekit COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rule paths are relative to the rules file.
+<!-- SECTION:commands:END -->
 
+<!-- SECTION:automation:START -->
 ### Automation
 
 ```sh
@@ -86,7 +100,9 @@ agekit check --no-input --identity /path/to/test.key --json
 `--batch-json -` accepts `[ {"name": "app/token", "text": "..."} ]` on stdin. Use `--stdin` or `--from-file` for raw bytes. Never put plaintext directly in command arguments. `--no-input` disables 1Password and passphrase prompts; a verified plaintext identity is required for reads. `set` never needs one. Batch validation and encryption finish before any ciphertext is replaced.
 
 Structured commands emit one versioned JSON envelope on stdout. Exit codes: **0** success, **1** runtime, **2** usage/config, **3** check failure, **4** authentication, **5** missing dependency, **130** interrupted. `exec` and `shell` return the child status or **125** if setup fails. Streaming commands (`decrypt`, `diff`, `git`, `exec`, `shell`) do not support JSON.
+<!-- SECTION:automation:END -->
 
+<!-- SECTION:discovery:START -->
 ### Discovery and drift
 
 A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<name>.txt` pair requires no config. Otherwise, configure `recipient` and `locked_key` in `.agekit.toml`. Explicit identity wins over 1Password, which wins over the passphrase backup. `--repo` starts discovery from a directory other than cwd. See [configuration and trust boundaries](docs/design.md#configuration).
@@ -94,9 +110,12 @@ A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<na
 - **`shape_ok`** means stanza count, type, and armor match. Native age recipients are anonymous in the header.
 - **`ok`** adds a matching ciphertext digest and recipient fingerprints recorded at write time. Opt in with `--write-lock` or `lockfile = true`; an existing `agekit.lock.json` stays active. No plaintext hashes are recorded.
 - **`check`** also authenticates every existing rule file with the session key. It cannot prove that every other listed recipient can decrypt.
+<!-- SECTION:discovery:END -->
 
+<!-- SECTION:security:START -->
 ### Security boundaries
 
 Commit public recipients, rules, ciphertexts, and the optional lockfile. **Never commit plaintext keys or secrets.** Temporary keys and editor files are private and cleaned up on normal exit and catchable interruptions. This is not secure erasure. Trust the checkout (including Nix and Git config), the editor and tools, and any child process you start. Decrypted output can be recorded by a terminal, pager, or caller; use it intentionally.
 
 For multiple commands use `agekit exec -- …` or `agekit shell`. An authenticated 1Password CLI can also avoid passphrase prompts across invocations. There is no persistent unlocked-key cache.
+<!-- SECTION:security:END -->

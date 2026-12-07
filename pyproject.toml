@@ -10,13 +10,42 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Bas Nijholt", email = "bas@nijho.lt" }]
+maintainers = [{ name = "Bas Nijholt", email = "bas@nijho.lt" }]
+keywords = ["age", "agenix", "post-quantum", "ml-kem", "secrets", "encryption", "nix", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security :: Cryptography",
+    "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/basnijholt/agekit"
+Repository = "https://github.com/basnijholt/agekit"
+Documentation = "https://basnijholt.github.io/agekit/"
+Issues = "https://github.com/basnijholt/agekit/issues"
+Changelog = "https://github.com/basnijholt/agekit/releases"
 
 [project.scripts]
 agekit = "agekit.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.11", "mypy>=1.15", "privata>=0.10"]
+dev = [
+    "mypy>=1.15",
+    "pre-commit>=4.5",
+    "privata>=0.10",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+    "ty>=0.0.1a13",
+]
+docs = ["markdown-code-runner>=2.7", "markdown-gfm-admonition", "zensical"]
 
 [tool.setuptools.package-data]
 agekit = ["py.typed"]
@@ -42,6 +71,9 @@ ignore = [
 [tool.mypy]
 strict = true
 python_version = "3.11"
+
+[tool.ty.environment]
+python-version = "3.11"
 
 [tool.pytest.ini_options]
 addopts = "--cov=agekit --cov-report=term-missing"

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from .errors import AgekitError, ExitCode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator
 
 
 def _set_foreground(tty: int, group: int) -> None:
@@ -38,7 +38,7 @@ def _return_terminal(tty: int, child_group: int) -> None:
 
 
 @contextmanager
-def _controlling_tty(*, required: bool) -> "Iterator[int | None]":
+def _controlling_tty(*, required: bool) -> "Generator[int | None, None, None]":
     try:
         tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
@@ -139,7 +139,7 @@ def _finish_child(
 @contextmanager
 def _child_signals(
     interrupt: "Callable[[int, object], None]", cancel: "Callable[[int, object], None]"
-) -> "Iterator[None]":
+) -> "Generator[None, None, None]":
     handlers = {}
     try:
         for sig, handler in (

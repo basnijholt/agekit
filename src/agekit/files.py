@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING
 from .errors import AgekitError, ExitCode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Generator, Iterable, Mapping
     from typing import BinaryIO
 
 
 @contextmanager
-def private_file(path: Path) -> "Iterator[BinaryIO]":
+def private_file(path: Path) -> "Generator[BinaryIO, None, None]":
     """Create a new owner-only file without opening existing paths or symlinks."""
     with os.fdopen(
         os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb"

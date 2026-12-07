@@ -1,3 +1,7 @@
+---
+icon: lucide/cpu
+---
+
 # agekit design
 
 ## Why direct rule evaluation and age?
@@ -6,6 +10,7 @@ Nix is the authority for evaluating agenix rules. agekit projects Nix rules with
 
 Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://github.com/ryantm/agenix/pull/366) closed unmerged on 2026-04-03; `agenix -c` is SSH-only, and `ragenix` does not provide PQ support. An agenix rekey evaluates a listing and evaluates recipient and armor attributes per file (2N+1 Nix evaluations). A single projection also exposes blank recipients before encrypting instead of letting an empty input fail late.
 
+<!-- SECTION:checks:START -->
 ## What the checks prove
 
 | Layer | Evidence | Limit |
@@ -17,7 +22,9 @@ Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://git
 `stale` indicates a shape or recorded recipient mismatch. `unverified` means the lockfile is active but the entry is missing or the ciphertext digest diverges. `missing` means a rule has no file. `orphan` means an `.age` file under the rules directory has no rule; direct `keys/*.age` backups and the configured backup are excluded. `status --strict` fails for findings or drift. `check` fails for rule issues, missing or stale files, and unsuccessful decryption; `--strict` adds orphan and unverified failures.
 
 Only public metadata enters the lockfile: version 1, a `files` map keyed by repository-relative ciphertext path, SHA-256 of the **ciphertext bytes**, armor flag, and sorted SHA-256 prefixes (16 hex digits) of normalized public recipients. Nested rules share the repository's lockfile without colliding on local filenames. Rules outside the repository require lockfile opt-in to be disabled. Not even a hash of plaintext is safe to publish. Removing the opt-in file and setting disables the lockfile; inspection never creates it.
+<!-- SECTION:checks:END -->
 
+<!-- SECTION:configuration:START -->
 ## Configuration
 
 `--repo` or `AGEKIT_REPO` sets the discovery directory (default: cwd). The nearest Git root, or the discovery directory if none, contains `.agekit.toml` and `agekit.lock.json`. A rule's targets are relative to the rules file directory.
@@ -46,7 +53,9 @@ A string references a group, `{ file = "..." }` reads a regular UTF-8 file conta
 Ciphertext and recipient-file paths are relative to the directory of the selected rules filename, not the target directory if the rules file is a symlink. This applies to both discovered and explicitly selected TOML rules. Ciphertext and recipient-file paths still disallow parent traversal and symlinks.
 
 Unused groups are validated without being expanded. For a file rule, agekit visits a shared group at most twice: a third visit cannot add a recipient or change a finding. This keeps validation proportional to the group definitions without imposing a size limit on valid recipient lists.
+<!-- SECTION:configuration:END -->
 
+<!-- SECTION:trust:START -->
 ## Lifecycle and trust
 
 Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
@@ -60,6 +69,7 @@ The editor uses the controlling terminal for input and output, even when agekit 
 Git (including its pager), editors, `exec`, and `shell` share a subprocess supervisor. A background job that needs the terminal can be resumed with `fg`. With a controlling terminal and piped streams, the child stays in the shell’s job group so both the producer and the consumer can use the terminal. Agekit forwards TERM/HUP (and SIGINT for Git or when there is no controlling terminal) to the group when it owns it, or only to the direct child when the shell owns the pipeline. It allows a brief shutdown before forcing exit and removing the session key. In a pipeline, the command is responsible for cleaning up its own descendants. Independent process groups, including those that interactive shells create for job control, are also outside the shutdown guarantee.
 
 For cross-run unlock, `exec` and `shell` pass the verified key path and `AGEKIT_SESSION=1` to descendants, while the parent owns its lifetime. An authenticated 1Password session is the other supported approach. A timed persistent tmpfs cache would reduce prompts across unrelated processes at the cost of longer-lived key exposure and harder invalidation. It is deferred pending a human decision.
+<!-- SECTION:trust:END -->
 
 ## Class model
 

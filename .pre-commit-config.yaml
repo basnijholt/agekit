@@ -1,23 +1,49 @@
 repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: debug-statements
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/basnijholt/privata
+    rev: v0.11.1
+    hooks:
+      - id: privata
+        args: [--methods]
+
   - repo: local
     hooks:
-      - id: ruff
-        name: Ruff lint
-        entry: uv run ruff check .
-        language: system
-        pass_filenames: false
-      - id: ruff-format
-        name: Ruff format
-        entry: uv run ruff format --check .
-        language: system
-        pass_filenames: false
       - id: mypy
-        name: mypy
-        entry: uv run mypy src tests
+        name: mypy (type checker)
+        entry: env -u VIRTUAL_ENV uv run mypy src tests
         language: system
+        types: [python]
         pass_filenames: false
-      - id: privata
-        name: privata
-        entry: uv run privata --methods .
+
+      - id: ty
+        name: ty (type checker)
+        entry: env -u VIRTUAL_ENV uv run ty check
         language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: markdown-code-runner
+        name: Refresh generated documentation
+        entry: >-
+          env -u VIRTUAL_ENV uv run --group docs markdown-code-runner
+          docs/index.md docs/getting-started.md docs/commands.md
+          docs/cli-reference.md docs/configuration.md docs/security.md
+        language: system
+        files: ^(README\.md|docs/.*\.md|src/agekit/arguments\.py)$
         pass_filenames: false
