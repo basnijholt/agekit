@@ -43,6 +43,8 @@ armor = true
 
 A string references a group, `{ file = "..." }` reads a regular UTF-8 file containing one public recipient, and `{ key = "..." }` supplies a public recipient inline. Both ciphertext and recipient-file paths are relative to the rules file and disallow parent traversal and symlinks. Group references must exist and cannot form cycles, even in unused groups. Expansion preserves repeated recipients so they produce the same findings as Nix rules; a recipient file is read once per evaluation.
 
+Unused groups are validated without being expanded. Each file rule may expand to at most 1,024 recipient items, counting repeated and blank entries before recipient validation.
+
 ## Lifecycle and trust
 
 Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.

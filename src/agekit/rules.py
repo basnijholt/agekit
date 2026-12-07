@@ -5,8 +5,9 @@ import shutil
 import subprocess
 import tomllib
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias
 
 from . import files
 from .config import relative_path, safe_path
@@ -22,6 +23,8 @@ _EXPRESSION = (
     "{ rulesFile }: builtins.mapAttrs "
     "(_: r: { publicKeys = r.publicKeys or null; armor = r.armor or false; }) (import rulesFile)"
 )
+_MAX_TOML_RECIPIENTS = 1024
+_TomlTree: TypeAlias = str | tuple["_TomlTree", ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,46 +125,63 @@ def _toml_items(value: object) -> list[object]:
     return value
 
 
-def _toml_keys(
+def _toml_tree(
     items: object,
     groups: dict[str, object],
-    expanded: dict[str, list[str]],
+    trees: dict[str, _TomlTree],
     base: Path,
     cache: dict[Path, str],
-) -> list[str]:
-    # The insertion-ordered stack retains each active group's position during DFS.
-    # The unnamed frame holds the input list, which need not be a group.
-    active: dict[str | None, tuple[Iterator[object], list[str]]] = {
-        None: (iter(_toml_items(items)), [])
-    }
+) -> _TomlTree:
+    # Validate the graph using DFS, sharing group subtrees instead of flattening them.
+    stack: list[tuple[str | None, Iterator[object], list[_TomlTree]]] = [
+        (None, iter(_toml_items(items)), [])
+    ]
+    active: set[str] = set()
     while True:
-        name = next(reversed(active))
-        cursor, keys = active[name]
+        name, cursor, parts = stack[-1]
         for item in cursor:
             if not isinstance(item, str):
-                keys.append(_toml_key(item, base, cache))
-            elif item in expanded:
-                keys.extend(expanded[item])
+                parts.append(_toml_key(item, base, cache))
+            elif item in trees:
+                if (tree := trees[item]) != ():
+                    parts.append(tree)
             elif item in active:
                 raise _invalid_rule("Recipient groups must not form cycles.")
             elif item in groups:
-                active[item] = (iter(_toml_items(groups[item])), [])
+                stack.append((item, iter(_toml_items(groups[item])), []))
+                active.add(item)
                 break
             else:
                 raise _invalid_rule("Unknown recipient group.")
         else:
+            # Omit empty branches and collapse aliases so traversal costs scale with leaves.
+            tree = parts[0] if len(parts) == 1 else tuple(parts)
             if name is None:
-                return keys
-            expanded[name] = keys
-            del active[name]
-            active[next(reversed(active))][1].extend(keys)
+                return tree
+            trees[name] = tree
+            active.remove(name)
+            stack.pop()
+            if parts:
+                stack[-1][2].append(tree)
+
+
+def _toml_leaves(tree: _TomlTree) -> "Iterator[str]":
+    stack: list[Iterator[_TomlTree]] = [iter((tree,))]
+    while stack:
+        item = next(stack[-1], None)
+        if item is None:
+            stack.pop()
+        elif isinstance(item, str):
+            yield item
+        else:
+            stack.append(iter(item))
 
 
 def _toml_rules(path: Path) -> dict[str, Rule]:
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError, RecursionError):
         raise AgekitError("rules_eval", "Failed to parse TOML rules.", ExitCode.USAGE) from None
     if raw.keys() - {"files", "groups"}:
         raise _invalid_rule("Only files and groups are allowed in TOML rules.")
@@ -171,16 +191,19 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
         raise _invalid_rule("TOML rules need a files table and may include a groups table.")
 
     cache: dict[Path, str] = {}
-    expanded: dict[str, list[str]] = {}
+    trees: dict[str, _TomlTree] = {}
     for group in groups:
-        if group not in expanded:
-            _toml_keys([group], groups, expanded, path.parent, cache)
+        if group not in trees:
+            _toml_tree([group], groups, trees, path.parent, cache)
 
     rules = {}
     for name, value in definitions.items():
         if not isinstance(value, dict) or value.keys() - {"recipients", "armor"}:
             raise _invalid_rule("Malformed TOML file rule.")
-        keys = _toml_keys(value.get("recipients"), groups, expanded, path.parent, cache)
+        tree = _toml_tree(value.get("recipients"), groups, trees, path.parent, cache)
+        keys = list(islice(_toml_leaves(tree), _MAX_TOML_RECIPIENTS + 1))
+        if len(keys) > _MAX_TOML_RECIPIENTS:
+            raise _invalid_rule(f"Rule expands to more than {_MAX_TOML_RECIPIENTS} recipients.")
         # Feed the same projection to the validator as the Nix evaluator does.
         rules[name] = _rule(
             path.parent, name, {"publicKeys": keys, "armor": value.get("armor", False)}

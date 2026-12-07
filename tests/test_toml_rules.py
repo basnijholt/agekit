@@ -85,7 +85,7 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
         repo.root / "secrets.toml",
     )
     override = repo.root / "custom.toml"
-    for path in (ancestor, nix, nested.parent / "secrets.toml", repo.sandbox / "secrets.toml"):
+    for path in (ancestor, nested.parent / "secrets.toml", repo.sandbox / "secrets.toml"):
         path.touch()
     for path, stem in ((local, "local"), (root, "root"), (override, "override")):
         path.write_text(f'[files."{stem}.age"]\nrecipients = []\n')
@@ -102,13 +102,18 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
     config.unlink()
     assert reported("--rules", "secrets.toml") == "local.age"
     for path in (ancestor, nix):
-        envelope(repo.cli("status", "--json", cwd=nested), "status", 5)
+        path.touch()
+        selected = repo.cli("status", "--json", cwd=nested)
+        envelope(selected, "status", 5)
+        assert json.loads(selected.stdout)["error"]["code"] == "missing_nix"
         path.unlink()
     assert reported() == "local.age"
     local.unlink()
     assert reported() == "root.age"
     root.unlink()
-    envelope(repo.cli("status", "--json", cwd=nested), "status", 2)
+    missing = repo.cli("status", "--json", cwd=nested)
+    envelope(missing, "status", 2)
+    assert json.loads(missing.stdout)["error"]["code"] == "missing_rules"
 
 
 def test_nix_free_toml_workflow(nix_free_repo: Repo) -> None:
@@ -225,7 +230,32 @@ def test_toml_empty_files_table_is_valid(nix_free_repo: Repo) -> None:
     }
 
 
-@pytest.mark.parametrize("document", [b"[files", b"[files]\n# \xff"])
+def test_toml_expansion_limit_applies_only_to_used_groups(nix_free_repo: Repo) -> None:
+    groups = b'[groups]\ng0 = [{key = ""}]\n' + b"".join(
+        f'g{i} = ["g{i - 1}", "g{i - 1}"]\n'.encode() for i in range(1, 12)
+    )
+    assert _toml_status(nix_free_repo, b"[files]\n" + groups, code=0)["data"] == {
+        "files": [],
+        "lockfile_active": False,
+    }
+    rule = b'[files."a.age"]\nrecipients = ["g10"'
+    _toml_status(nix_free_repo, rule + b"]\n" + groups, code=0)
+    assert _toml_status(nix_free_repo, rule + b', "g0"]\n' + groups)["error"] == {
+        "code": "invalid_rule",
+        "message": "Rule expands to more than 1024 recipients.",
+        "hint": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param(b"[files", id="malformed"),
+        pytest.param(b"[files]\n# \xff", id="invalid-utf8"),
+        pytest.param(b"value = " + b"9" * 5000, id="oversized-integer"),
+        pytest.param(b"value = " + b"[" * 2000 + b"0" + b"]" * 2000, id="deep-array"),
+    ],
+)
 def test_toml_parse_errors_do_not_fall_back_to_nix(nix_free_repo: Repo, document: bytes) -> None:
     assert _toml_status(nix_free_repo, document)["error"] == {
         "code": "rules_eval",
