@@ -53,8 +53,12 @@ def _ssh_recipient(kind: str, encoded: str) -> Recipient:
         raise ValueError
     if kind == "ssh-ed25519" and (len(fields) != 2 or len(fields[1]) != 32):
         raise ValueError
-    if kind == "ssh-rsa" and (len(fields) != 3 or any(field[0] >= 128 for field in fields[1:])):
-        raise ValueError
+    if kind == "ssh-rsa":
+        if len(fields) != 3 or any(field[0] >= 128 for field in fields[1:]):
+            raise ValueError
+        exponent, modulus = (int.from_bytes(field, "big") for field in fields[1:])
+        if not 3 <= exponent < 2**24 or exponent % 2 == 0 or modulus.bit_length() < 2048:
+            raise ValueError
     tag = base64.b64encode(hashlib.sha256(blob).digest()[:4]).decode().rstrip("=")
     return Recipient(f"{kind} {base64.b64encode(blob).decode()}", kind, tag)
 

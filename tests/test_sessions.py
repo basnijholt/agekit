@@ -63,10 +63,11 @@ def test_git_rejects_cache_override_and_suppresses_color_when_piped(revision_his
         assert b"working cleartext" not in blocked.stdout
     assert repo.run("git", "for-each-ref", "refs/notes/").stdout == b""
     repo.run("git", "config", "color.diff", "always")
-    neutral = repo.cli("diff", *opts, "--", "secrets/a.age")
-    assert neutral.returncode == 0
-    assert b"+working cleartext" in neutral.stdout
-    assert b"\x1b[" not in neutral.stdout
+    for paths in [("secrets/a.age",), ("--", "secrets/a.age")]:
+        neutral = repo.cli("diff", *opts, "--color=always", *paths)
+        assert neutral.returncode == 0, neutral.stderr
+        assert b"+working cleartext" in neutral.stdout
+        assert b"\x1b[" not in neutral.stdout
     repo.paths["NO_COLOR"] = "1"
     result = repo.tty("diff", *opts, "--color=always")
     assert (result.code, result.prompts) == (0, 0)

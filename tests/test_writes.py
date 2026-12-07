@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -150,7 +151,8 @@ def test_multi_edit_one_prompt_and_op_edit_zero_prompts(repo: Repo) -> None:
 import sys
 from pathlib import Path
 assert sys.argv[1:-1] == [
-    '-n', '-i', 'NONE', '--cmd', 'set nobackup nowritebackup noundofile noswapfile',
+    '-u', 'NONE', '-n', '-i', 'NONE', '--cmd',
+    'set nobackup nowritebackup noundofile noswapfile nomodeline',
 ]
 p = Path(sys.argv[-1])
 assert stat.S_IMODE(p.stat().st_mode) == 0o600 and stat.S_IMODE(p.parent.stat().st_mode) == 0o700
@@ -254,3 +256,56 @@ def test_dry_run_never_modifies_files_or_unlocks(repo: Repo) -> None:
         assert snapshot() == before
     assert not calls.exists()
     assert not list(repo.runtime.iterdir())
+
+
+@pytest.mark.parametrize("source", ["toml", "environment"])
+def test_init_uses_configured_name_for_later_unlock(repo: Repo, source: str) -> None:
+    config = repo.root / ".agekit.toml"
+    config.write_text('name = "toml-fixture"\n')
+    name = "toml-fixture"
+    if source == "environment":
+        name = "env-fixture"
+        repo.paths["AGEKIT_NAME"] = name
+    result = repo.tty("init", str(repo.key), "--no-op")
+    assert (result.code, result.prompts) == (0, 2), result.output
+    assert (repo.root / f"recipients/{name}.txt").read_text().strip() == repo.public
+    assert (repo.root / f"keys/{name}-pq.key.age").is_file()
+    assert not (repo.root / "recipients/personal.txt").exists()
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", _CANARY)
+    check = repo.tty("check", "--no-op")
+    assert (check.code, check.prompts) == (0, 1), check.output
+
+
+@pytest.mark.parametrize("editor", ["vim", "nvim"])
+def test_vim_family_edit_disables_user_config_persistence(repo: Repo, editor: str) -> None:
+    executable = shutil.which(editor)
+    if executable is None:
+        pytest.skip(f"{editor} not installed")
+    (repo.sandbox / "bin" / editor).symlink_to(Path(executable).absolute())
+    startup = Path(repo.paths["HOME"]) / (".vimrc" if editor == "vim" else ".config/nvim/init.vim")
+    startup.parent.mkdir(parents=True, exist_ok=True)
+    state = repo.sandbox / "editor-state"
+    state.mkdir()
+    startup.write_text(f"set undofile backup\nset undodir={state}// backupdir={state}//\n")
+    repo.paths["EDITOR"] = f"{editor} -e -c \"call setline(1, 'updated fixture')\" -c wq"
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"old fixture\n")
+    result = repo.tty("edit", "a", "--identity", str(repo.key), "--no-diff")
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert _decrypt(repo, "a.age") == b"updated fixture\n"
+    assert not list(state.iterdir())
+
+
+def test_edit_decrypts_every_target_before_launching_editor(repo: Repo) -> None:
+    _, foreign = repo.generate("foreign")
+    repo.rules({name: [repo.public] for name in ("a.age", "b.age")})
+    repo.encrypt("a.age", _CANARY)
+    repo.encrypt("b.age", _CANARY, foreign)
+    called = repo.sandbox / "editor-called"
+    repo.paths["EDITOR"] = str(
+        repo.script("editor", f"from pathlib import Path\nPath({str(called)!r}).touch()")
+    )
+    result = repo.tty("edit", "a", "b", "--identity", str(repo.key), "--no-diff")
+    assert result.code == 3, result.output
+    assert not called.exists()

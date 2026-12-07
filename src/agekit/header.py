@@ -14,6 +14,7 @@ _BEGIN = b"-----BEGIN AGE ENCRYPTED FILE-----"
 _END = b"-----END AGE ENCRYPTED FILE-----"
 _SSH = {"ssh-ed25519", "ssh-rsa"}
 _MAX_LINE = 8192
+_MAX_ARMOR_PREFIX = 1024
 _WRAP = 64
 
 
@@ -109,12 +110,22 @@ def _parse(lines: "Iterator[bytes]", *, armor: bool) -> AgeHeader:
     raise ValueError
 
 
+def _armor_start(stream: "BinaryIO", line: bytes) -> bool:
+    remaining = _MAX_ARMOR_PREFIX
+    while line.endswith(b"\n") and not line.decode(errors="replace").strip():
+        remaining -= len(line)
+        if remaining < 0:
+            return False
+        line = stream.readline(remaining + len(_BEGIN) + 2)
+    return line.removesuffix(b"\n").removesuffix(b"\r") == _BEGIN
+
+
 def read_header(path: Path) -> AgeHeader:
     """Parse an age header or raise ValueError for a malformed or truncated header."""
     with path.open("rb") as stream:
         first = stream.readline(_MAX_LINE + 1)
         try:
-            if first.rstrip(b"\r\n") == _BEGIN:
+            if _armor_start(stream, first):
                 return _parse(_armor(stream), armor=True)
             return _parse(_binary(stream, first), armor=False)
         except (ValueError, StopIteration):

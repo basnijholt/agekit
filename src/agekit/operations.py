@@ -117,8 +117,11 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
     updates = []
     with KeySession(config, rules) as session:
         key = session.identity
-        for rule in targets:
-            before = age.decrypt_bytes(rule.path, key) if rule.path.exists() else b""
+        originals = [
+            (rule, age.decrypt_bytes(rule.path, key) if rule.path.exists() else b"")
+            for rule in targets
+        ]
+        for rule, before in originals:
             with tempfile.TemporaryDirectory(prefix="agekit-edit-") as directory:
                 path = Path(directory) / rule.path.stem
                 with private_file(path) as stream:

@@ -229,3 +229,55 @@ def test_color_follows_tty_and_no_color(repo: Repo) -> None:
     assert b"\x1b[33m" in repo.tty("status").output
     repo.paths["NO_COLOR"] = ""
     assert b"\x1b[" not in repo.tty("status").output
+
+
+def test_armored_header_accepts_bounded_leading_whitespace_like_age(repo: Repo) -> None:
+    name = "a.age"
+    repo.rules({name: [repo.public]}, armor=True)
+    path = repo.encrypt(name, b"fixture", armor=True)
+    ciphertext = path.read_bytes()
+    path.write_bytes(b"\n \t\r\n" + ciphertext)
+    actual = json.loads(repo.run("age-inspect", "--json", str(path)).stdout)
+    assert read_header(path).armor is actual["armor"] is True
+    assert list(read_header(path).stanza_types) == actual["stanza_types"]
+    assert _states(repo) == {name: "shape_ok"}
+    envelope(repo.cli("check", "--identity", str(repo.key), "--json"), "check", 0)
+    path.write_bytes(b"\n" * 1025 + ciphertext)
+    assert repo.run("age-inspect", "--json", str(path), check=False).returncode != 0
+    assert _states(repo) == {name: "stale"}
+
+
+def test_inspection_uses_configured_personal_paths(repo: Repo) -> None:
+    (repo.root / ".agekit.toml").write_text(
+        'locked_key = "backups/fixture.age"\nrecipient = "public/fixture.txt"\n'
+    )
+    setup = repo.tty("init", str(repo.key), "--no-op")
+    assert (setup.code, setup.prompts) == (0, 2), setup.output
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"fixture")
+    assert _states(repo, strict=True) == {"a.age": "shape_ok"}
+    check = repo.tty("check", "--strict", "--no-op")
+    assert (check.code, check.prompts) == (0, 1), check.output
+    envelope(repo.cli("doctor", "--json"), "doctor", 0)
+    (repo.root / "public/fixture.txt").unlink()
+    failed = repo.cli("doctor", "--json")
+    envelope(failed, "doctor", 3)
+    assert ("invalid_recipient", "public/fixture.txt") in {
+        (warning["code"], warning["file"]) for warning in json.loads(failed.stdout)["warnings"]
+    }
+
+
+def test_undersized_rsa_recipient_fails_doctor_and_write_preflight(repo: Repo) -> None:
+    key = repo.sandbox / "undersized"
+    repo.run("ssh-keygen", "-q", "-t", "rsa", "-b", "1024", "-N", "", "-f", str(key))
+    repo.rules({"a.age": [key.with_suffix(".pub").read_text()]})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    failed = repo.cli("doctor", "--json")
+    envelope(failed, "doctor", 3)
+    assert ("invalid_recipient", "a.age") in {
+        (warning["code"], warning["file"]) for warning in json.loads(failed.stdout)["warnings"]
+    }
+    envelope(repo.cli("set", "a", "--stdin", "--json", data=b"fixture"), "set", 3)
+    assert not (repo.root / "a.age").exists()

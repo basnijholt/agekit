@@ -93,7 +93,11 @@ def _parser() -> argparse.ArgumentParser:
         "agekit init --name laptop · agekit init ./existing.key --no-op",
     )
     init.add_argument("existing", nargs="?", type=Path, metavar="EXISTING_KEY")
-    init.add_argument("--name", help="personal key stem (default: discovered name or personal)")
+    init.add_argument(
+        "--name",
+        default=argparse.SUPPRESS,
+        help="personal key stem (default: configured, discovered, or personal)",
+    )
     init.add_argument("--yes", action="store_true", help="allow replacing the recipient or backup")
 
     edit = sub(

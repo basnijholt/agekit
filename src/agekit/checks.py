@@ -74,7 +74,7 @@ def _lock_status(rule: "Rule", lock: "Manifest") -> FileStatus:
     return FileStatus(rule.name, "ok")
 
 
-def _orphans(base: "Path", rules: "dict[str, Rule]") -> list[FileStatus]:
+def _orphans(base: "Path", rules: "dict[str, Rule]", backup: "Path | None") -> list[FileStatus]:
     orphans = []
     for directory, dirs, files in os.walk(base):
         dirs[:] = [d for d in dirs if d != ".git"]
@@ -83,6 +83,7 @@ def _orphans(base: "Path", rules: "dict[str, Rule]") -> list[FileStatus]:
             relative = path.relative_to(base)
             if (
                 path.suffix == ".age"
+                and path != backup
                 and path.is_file()
                 and not path.is_symlink()
                 and relative.parent.as_posix() != "keys"
@@ -107,7 +108,7 @@ def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result
     lock = load_manifest(config)
     assert config.rules is not None  # noqa: S101
     files = [inspect_file(rule, lock) for rule in rules.values()]
-    files.extend(_orphans(config.rules.parent, rules))
+    files.extend(_orphans(config.rules.parent, rules, config.locked_key))
     warnings = _rule_findings(rules)
     failure = bool(warnings) or any(s.status in {"missing", "stale"} for s in files)
     if strict:
@@ -189,15 +190,21 @@ def _git_findings(config: "RepoConfig", rules: "dict[str, Rule]") -> list[CheckF
     return warnings
 
 
-def _recipient_findings(root: "Path") -> list[CheckFinding]:
+def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
     warnings = []
     kinds = set()
-    for path in sorted(safe_path(root, "recipients").rglob("*")):
-        if not path.is_file() and not path.is_symlink():
-            continue
-        name = path.relative_to(root).as_posix()
+    paths = {
+        p for p in safe_path(config.root, "recipients").rglob("*") if p.is_file() or p.is_symlink()
+    }
+    if config.recipient is not None:
+        paths.add(config.recipient)
+    for path in sorted(paths):
+        name = path.relative_to(config.root).as_posix()
         try:
-            value = safe_path(root, name).read_text(encoding="utf-8")
+            resolved = safe_path(config.root, name)
+            if not resolved.is_file():
+                raise ValueError
+            value = resolved.read_text(encoding="utf-8")
             if not value.strip():
                 warnings.append(CheckFinding("empty_recipient", "Recipient file is empty.", name))
                 continue
@@ -255,7 +262,7 @@ def doctor(config: "RepoConfig") -> Result:
             errors.append(CheckFinding(exc.code, exc.message))
     if tools["git"]:
         errors.extend(_git_findings(config, rules))
-    errors.extend(_recipient_findings(config.root))
+    errors.extend(_recipient_findings(config))
     errors.extend(_backup_findings(config))
     warnings = errors.copy()
     if not tools["op"]:

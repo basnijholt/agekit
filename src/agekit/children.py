@@ -3,6 +3,7 @@
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import time
 from contextlib import contextmanager, suppress
@@ -12,12 +13,7 @@ from typing import TYPE_CHECKING
 from .errors import AgekitError, ExitCode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-def _ignore_interrupt(_signum: int, _frame: object) -> None:
-    # A callable (unlike SIG_IGN) resets to the default disposition on exec.
-    pass
+    from collections.abc import Callable, Iterator
 
 
 def _set_foreground(tty: int, group: int) -> None:
@@ -42,10 +38,14 @@ def _return_terminal(tty: int, child_group: int) -> None:
 
 
 @contextmanager
-def _controlling_tty() -> "Iterator[int | None]":
+def _controlling_tty(*, required: bool) -> "Iterator[int | None]":
     try:
         tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
+        if required:
+            raise AgekitError(
+                "input_required", "The editor needs a controlling terminal.", ExitCode.AUTH
+            ) from None
         yield None
         return
     try:
@@ -63,11 +63,19 @@ def _signal_group(group: int, signum: int) -> bool:
     return True
 
 
-def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
+def _has_pipe() -> bool:
+    for fd in (0, 1):
+        with suppress(OSError):
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                return True
+    return False
+
+
+def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None, *, handoff: bool) -> int:
     if tty is None:
         return process.wait()
     group = os.getpgrp()
-    if os.tcgetpgrp(tty) == group:
+    if handoff and os.tcgetpgrp(tty) == group:
         _set_foreground(tty, process.pid)
     while True:
         _, status = os.waitpid(process.pid, os.WUNTRACED)
@@ -75,6 +83,12 @@ def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
             process.returncode = os.waitstatus_to_exitcode(status)
             return process.returncode
         if os.WSTOPSIG(status) in {signal.SIGTTIN, signal.SIGTTOU}:
+            if not handoff:
+                raise AgekitError(
+                    "pipeline_terminal",
+                    "A piped command cannot take over the terminal.",
+                    ExitCode.USAGE,
+                )
             if os.tcgetpgrp(tty) != process.pid:
                 # If we're still in the background, the kernel stops our job on
                 # SIGTTOU here until the shell foregrounds it; then the ioctl can complete.
@@ -82,7 +96,7 @@ def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
         else:
             _return_terminal(tty, process.pid)
             os.kill(os.getpid(), signal.SIGTSTP)
-            if os.tcgetpgrp(tty) == group:
+            if handoff and os.tcgetpgrp(tty) == group:
                 _set_foreground(tty, process.pid)
         _signal_group(process.pid, signal.SIGCONT)
 
@@ -114,12 +128,31 @@ def _finish_child(
                 _return_terminal(tty, process.pid)
 
 
+@contextmanager
+def _child_signals(
+    interrupt: "Callable[[int, object], None]", cancel: "Callable[[int, object], None]"
+) -> "Iterator[None]":
+    handlers = {}
+    try:
+        for sig, handler in (
+            (signal.SIGINT, interrupt),
+            (signal.SIGTERM, cancel),
+            (signal.SIGHUP, cancel),
+        ):
+            handlers[sig] = signal.signal(sig, handler)
+        yield
+    finally:
+        for sig, previous in handlers.items():
+            signal.signal(sig, previous)
+
+
 def run_child(
     argv: list[str],
     cwd: Path,
     child_env: dict[str, str] | None = None,
     *,
     cancel_on_sigint: bool = False,
+    terminal_io: bool = False,
 ) -> int:
     """Supervise a command in its own process group without detaching its terminal."""
     process: subprocess.Popen[bytes] | None = None
@@ -132,24 +165,36 @@ def run_child(
             if process is not None:
                 raise SystemExit(128 + signum)
 
-    with _controlling_tty() as tty:
-        on_sigint = cancel if cancel_on_sigint else _ignore_interrupt
-        handlers = {signal.SIGINT: signal.signal(signal.SIGINT, on_sigint)}
-        try:
-            for sig in (signal.SIGTERM, signal.SIGHUP):
-                handlers[sig] = signal.signal(sig, cancel)
-            process = subprocess.Popen(argv, cwd=cwd, env=child_env, process_group=0)  # noqa: S603
-            if cancelled is not None:
-                raise SystemExit(128 + cancelled)
-            status = _wait_child(process, tty)
-        finally:
-            child, process = process, None  # Do not interrupt shutdown on repeated signals.
+    with _controlling_tty(required=terminal_io) as tty:
+        # A shell can put multiple pipeline members in our group; leave its terminal there.
+        handoff = terminal_io or not _has_pipe()
+        editor_tty = tty if terminal_io else None
+
+        def interrupt(signum: int, frame: object) -> None:
+            if cancel_on_sigint:
+                cancel(signum, frame)
+            elif tty is not None and not handoff and process is not None:
+                # The pipeline's group still receives terminal Ctrl-C, not the child.
+                _signal_group(process.pid, signum)
+
+        with _child_signals(interrupt, cancel):
             try:
+                process = subprocess.Popen(  # noqa: S603
+                    argv,
+                    cwd=cwd,
+                    env=child_env,
+                    process_group=0,
+                    stdin=editor_tty,
+                    stdout=editor_tty,
+                    stderr=editor_tty,
+                )
+                if cancelled is not None:
+                    raise SystemExit(128 + cancelled)
+                status = _wait_child(process, tty, handoff=handoff)
+            finally:
+                child, process = process, None  # Do not interrupt shutdown on repeated signals.
                 if child is not None:
                     _finish_child(child, tty, cancelled)
-            finally:
-                for sig, handler in handlers.items():
-                    signal.signal(sig, handler)
     return 128 - status if status < 0 else status
 
 
@@ -165,6 +210,14 @@ def run_editor(path: Path, cwd: Path) -> int:
         ) from None
     if Path(command[0]).name in {"vi", "vim", "nvim"}:
         command.extend(
-            ["-n", "-i", "NONE", "--cmd", "set nobackup nowritebackup noundofile noswapfile"]
+            [
+                "-u",
+                "NONE",
+                "-n",
+                "-i",
+                "NONE",
+                "--cmd",
+                "set nobackup nowritebackup noundofile noswapfile nomodeline",
+            ]
         )
-    return run_child([*command, str(path)], cwd)
+    return run_child([*command, str(path)], cwd, terminal_io=True)

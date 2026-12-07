@@ -47,7 +47,7 @@ flowchart LR
 |---|---:|---|
 | `init [EXISTING_KEY]` | 0 | Generate or import a PQ key; create the backup with two passphrase prompts. Add `--no-op` to skip 1Password. |
 | `set NAME --stdin` | 0 | Encrypt bytes using only public keys. Also supports files and batches. |
-| `edit NAME [NAME ...]` | 1 | Edit files with `$VISUAL` / `$EDITOR`. `--no-diff` suppresses the final decrypted diff. |
+| `edit NAME [NAME ...]` | 1 | Edit files with `$VISUAL` / `$EDITOR`. Vim and Neovim start without user config or persistent history. `--no-diff` suppresses the final decrypted diff. |
 | `rekey [NAME ...]` | 1 | Rotate existing ciphertexts to their current rules. `--stale-only` limits writes to detected drift. |
 | `decrypt NAME --stdout` or `decrypt NAME -o FILE` | 1 | Explicitly release plaintext. File output must be new, is owner-only, and cannot target a managed ciphertext. |
 | `diff [GIT_ARGS...]` / `git [GIT_ARGS...]` | 1 | Inspect decrypted Git changes or history. No textconv cache. |

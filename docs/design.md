@@ -14,7 +14,7 @@ Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://git
 | `ok` | Shape plus matching `agekit.lock.json` record | The record is a trusted, committed account of which public inputs produced that ciphertext. It is not a cryptographic proof of the full recipient set. |
 | `check` | Shape/drift checks plus authenticated decryption to `/dev/null` | Proves decryptability and integrity for the current identity, not for all recipients. |
 
-`stale` indicates a shape or recorded recipient mismatch. `unverified` means the lockfile is active but the entry is missing or the ciphertext digest diverges. `missing` means a rule has no file. `orphan` means an `.age` file under the rules directory has no rule; direct `keys/*.age` backups are excluded. `status --strict` fails for findings or drift. `check` fails for rule issues, missing or stale files, and unsuccessful decryption; `--strict` adds orphan and unverified failures.
+`stale` indicates a shape or recorded recipient mismatch. `unverified` means the lockfile is active but the entry is missing or the ciphertext digest diverges. `missing` means a rule has no file. `orphan` means an `.age` file under the rules directory has no rule; direct `keys/*.age` backups and the configured backup are excluded. `status --strict` fails for findings or drift. `check` fails for rule issues, missing or stale files, and unsuccessful decryption; `--strict` adds orphan and unverified failures.
 
 Only public metadata enters the lockfile: version 1, a `files` map keyed by repository-relative ciphertext path, SHA-256 of the **ciphertext bytes**, armor flag, and sorted SHA-256 prefixes (16 hex digits) of normalized public recipients. Nested rules share the repository's lockfile without colliding on local filenames. Rules outside the repository require lockfile opt-in to be disabled. Not even a hash of plaintext is safe to publish. Removing the opt-in file and setting disables the lockfile; inspection never creates it.
 
@@ -34,7 +34,9 @@ Each generated session key goes in a `0700` directory with a `0600` file created
 
 Writes validate rule names and reject path traversal, absolute rule targets, and symlinks. Files are replaced atomically **per destination**, not as one filesystem transaction. Rekey decrypts all selected files before encryption and replacement, preventing a failed decryption from leaving a partially rekeyed set. I/O failures or concurrent repository modifications during replacement are outside that guarantee. Nix rules, repository state, Git settings/aliases, the editor (including plugins), age plugins, and any spawned command must be trusted. Plaintext is exposed to the chosen editor, explicit output destinations, and requested decrypted diffs. `decrypt -o` publishes a new owner-only file without replacing any existing entry or targeting a managed path. Git's own arbitrary commands can have side effects; agekit does not sandbox them.
 
-Git (including its pager), editors, `exec`, and `shell` share a subprocess supervisor. A background job that needs the terminal can be resumed with `fg`. Agekit forwards TERM/HUP to the supervised process group and allows a brief shutdown before forcing exit and removing the session key. While running Git, agekit also forwards SIGINT it receives, so a caller can interrupt Git even without a terminal. Commands that start independent process groups are outside this shutdown guarantee.
+The editor uses the controlling terminal for input and output, even when agekit reports JSON to a file. Vim and Neovim skip user startup files and disable persistent undo, backup, swap, and modelines. Other editors are trusted to avoid persisting plaintext. Editing authenticates all existing targets before opening the first buffer.
+
+Git (including its pager), editors, `exec`, and `shell` share a subprocess supervisor. A background job that needs the terminal can be resumed with `fg`. Piped subprocesses use their inherited streams without taking over the shell job’s terminal; the interactive editor is explicitly attached to the terminal instead. Agekit forwards TERM/HUP to the supervised process group and allows a brief shutdown before forcing exit and removing the session key. While running Git, agekit also forwards SIGINT it receives, so a caller can interrupt Git even without a terminal. Commands that start independent process groups are outside this shutdown guarantee.
 
 For cross-run unlock, `exec` and `shell` pass the verified key path and `AGEKIT_SESSION=1` to descendants, while the parent owns its lifetime. An authenticated 1Password session is the other supported approach. A timed persistent tmpfs cache would reduce prompts across unrelated processes at the cost of longer-lived key exposure and harder invalidation. It is deferred pending a human decision.
 
@@ -139,8 +141,8 @@ sequenceDiagram
     participant F as Ciphertexts
     C->>N: Evaluate once; validate targets
     C->>S: Request identity once
+    C->>A: Authenticate and decrypt all existing targets
     loop Each target
-        C->>A: Decrypt existing file
         C->>E: Edit temporary owner-only file
         E-->>C: Return status and edited content
     end

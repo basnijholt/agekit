@@ -54,7 +54,16 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
     child_args = ["diff", *args] if diff else args.copy()
     if child_args[:1] == ["diff"] and not color_enabled():
         boundary = child_args.index("--") if "--" in child_args else len(child_args)
-        child_args.insert(boundary, "--no-color")
+        # Override any color flags without adding an option after bare path operands.
+        last_color = max(
+            (
+                i
+                for i, arg in enumerate(child_args[:boundary])
+                if arg == "--color" or arg.startswith("--color=")
+            ),
+            default=0,
+        )
+        child_args.insert(last_color + 1, "--no-color")
     return run_child(
         [
             "git",

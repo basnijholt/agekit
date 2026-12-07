@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import select
 import signal
@@ -227,3 +228,79 @@ raise SystemExit(git.wait())""",
                     os.killpg(git_group, signal.SIGKILL)
             raise
     assert not list(repo.runtime.iterdir())
+
+
+def test_editor_terminal_io_stays_out_of_captured_json(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"fixture canary\n")
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            "editor",
+            """import os, sys
+from pathlib import Path
+text = Path(sys.argv[-1]).read_text()
+print(text, flush=True)
+print(text, file=sys.stderr, flush=True)
+assert all(os.isatty(fd) for fd in range(3))""",
+        )
+    )
+    stdout, stderr = repo.sandbox / "stdout", repo.sandbox / "stderr"
+    script = 'agekit edit a --identity "$1" --json > "$2" 2> "$3"'
+    result = terminal(
+        ["sh", "-c", script, "fixture", str(repo.key), str(stdout), str(stderr)],
+        repo.root,
+        repo.paths,
+    )
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert result.output.count(b"fixture canary") == 2
+    assert b"fixture canary" not in stdout.read_bytes()
+    assert not stderr.read_bytes()
+    assert json.loads(stdout.read_bytes())["ok"] is True
+
+
+def test_exec_pipeline_leaves_terminal_with_shell_job(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    done = repo.sandbox / "consumer-done"
+    consumer_pid = repo.sandbox / "consumer-pid"
+    repo.script(
+        "producer",
+        f"""import time
+from pathlib import Path
+print('producer started', flush=True)
+end = time.monotonic() + 4
+while not Path({str(done)!r}).exists() and time.monotonic() < end:
+    time.sleep(0.02)
+assert Path({str(done)!r}).exists()
+print('producer finished')""",
+    )
+    repo.script(
+        "consumer",
+        f"""import os, sys
+from pathlib import Path
+Path({str(consumer_pid)!r}).write_text(str(os.getpid()))
+assert sys.stdin.readline() == 'producer started\\n'
+with open('/dev/tty') as tty:
+    print('CONSUMER_READY', flush=True)
+    assert tty.readline() == 'fixture input\\n'
+Path({str(done)!r}).touch()
+assert sys.stdin.readline() == 'producer finished\\n'""",
+    )
+    try:
+        result = terminal(
+            [
+                "sh",
+                "-m",
+                "-c",
+                'agekit exec --identity "$1" -- producer | consumer',
+                "fixture",
+                str(repo.key),
+            ],
+            repo.root,
+            repo.paths,
+            action=(b"CONSUMER_READY", b"fixture input\n"),
+        )
+    except BaseException:
+        _kill_recorded_pid(consumer_pid)
+        raise
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert done.exists()
