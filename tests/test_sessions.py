@@ -223,6 +223,28 @@ def test_decrypt_requires_an_explicit_destination_and_preserves_identity(repo: R
     assert repo.cli("decrypt", "a", "--stdout", *options).returncode == 4
 
 
+def test_decrypt_file_output_is_no_clobber_and_not_a_managed_path(repo: Repo) -> None:
+    repo.backup()
+    paths = (repo.encrypt("a.age", b"source"), repo.encrypt("b.age", b"other"))
+    backup = repo.root / "keys/fixture-pq.key.age"
+    repo.rules({name: [repo.public] for name in ("a.age", "b.age", "missing.age")})
+    unrelated = repo.sandbox / "existing"
+    unrelated.write_bytes(b"keep me")
+    dangling = repo.sandbox / "link"
+    dangling.symlink_to(repo.sandbox / "absent")
+    calls = repo.fake_op()
+    existing = {path: path.read_bytes() for path in (*paths, backup, unrelated, repo.key)}
+    for path in (*existing, dangling, repo.root / "missing.age"):
+        result = repo.cli("decrypt", "a", "-o", str(path))
+        assert result.returncode == 2
+        assert not result.stdout
+    assert {path: path.read_bytes() for path in existing} == existing
+    assert dangling.is_symlink()
+    assert not (repo.sandbox / "absent").exists()
+    assert not (repo.root / "missing.age").exists()
+    assert not calls.exists()
+
+
 def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -> None:
     repo.backup()
     repo.fake_op()
@@ -251,9 +273,9 @@ assert os.environ['AGEKIT_SESSION'] == '1'""",
         "--",
         sys.executable,
         "-c",
-        "import time; print('READY', flush=True); time.sleep(30)",
+        "print('READY', flush=True); open('/dev/tty').readline()",
     ]
-    interrupted = terminal(argv, repo.root, repo.paths, interrupt_at=b"READY")
+    interrupted = terminal(argv, repo.root, repo.paths, interrupt=(b"READY", signal.SIGINT))
     assert (interrupted.code, interrupted.prompts) == (130, 0), interrupted.output
     assert not list(repo.runtime.iterdir())
     marker = repo.sandbox / "ready"

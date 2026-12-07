@@ -34,10 +34,19 @@ class Manifest:
     active: bool
     entries: dict[str, LockEntry]
 
+    def _key(self, rule: "Rule") -> str:
+        return rule.path.relative_to(self.path.parent).as_posix()
+
+    def entry_for(self, rule: "Rule") -> LockEntry | None:
+        """Look up the canonical repository-relative ciphertext path."""
+        return self.entries.get(self._key(rule))
+
     def updated(self, ciphertexts: "list[tuple[Rule, bytes]]") -> bytes:
         """Serialize an update from freshly staged ciphertext, never plaintext."""
         entries = self.entries | {
-            rule.name: LockEntry(hashlib.sha256(data).hexdigest(), rule.armor, fingerprints(rule))
+            self._key(rule): LockEntry(
+                hashlib.sha256(data).hexdigest(), rule.armor, fingerprints(rule)
+            )
             for rule, data in ciphertexts
         }
         payload = {"version": 1, "files": {name: asdict(entry) for name, entry in entries.items()}}
@@ -76,8 +85,14 @@ def load_manifest(config: "RepoConfig") -> Manifest:
     """Load an existing manifest or determine if writes must create one."""
     path = safe_path(config.root, "agekit.lock.json")
     require_regular_target(path)
-    if not path.exists():
-        return Manifest(path, config.write_lock, {})
+    exists = path.exists()
+    active = exists or config.write_lock
+    if active and config.rules is not None and not config.rules.parent.is_relative_to(config.root):
+        raise AgekitError(
+            "lockfile_scope", "The lockfile requires rules inside the repository.", ExitCode.USAGE
+        )
+    if not exists:
+        return Manifest(path, active, {})
     try:
         raw = json.loads(path.read_bytes())
         if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:

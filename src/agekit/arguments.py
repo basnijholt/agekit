@@ -149,7 +149,7 @@ def _parser() -> argparse.ArgumentParser:
     destination = decrypt.add_mutually_exclusive_group(required=True)
     destination.add_argument("--stdout", action="store_true", help="explicitly print plaintext")
     destination.add_argument(
-        "-o", "--output", type=Path, metavar="FILE", help="write an owner-only file"
+        "-o", "--output", type=Path, metavar="FILE", help="write a new owner-only file"
     )
 
     status = sub(

@@ -10,6 +10,7 @@ import select
 import signal
 import subprocess
 import sys
+import termios
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ class PtyResult:
     code: int
     output: bytes
     prompts: int
+    echo_restored: bool
 
 
 def terminal(  # noqa: C901, PLR0912, PLR0915
@@ -32,9 +34,10 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
     child_env: dict[str, str],
     *,
     answer: bytes = _PASSPHRASE,
-    interrupt_at: bytes | None = None,
+    interrupt: tuple[bytes, signal.Signals] | None = None,
 ) -> PtyResult:
     master, slave = pty.openpty()
+    initial_echo = termios.tcgetattr(master)[3] & termios.ECHO
     pid = os.fork()
     if pid == 0:
         try:
@@ -61,13 +64,17 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
                     data = b""  # Linux uses EIO; macOS uses EOF.
                 output.extend(data)
                 ended = not data
+                if interrupt is not None and not interrupted and interrupt[0] in output:
+                    if interrupt[1] == signal.SIGINT:
+                        os.write(master, b"\x03")
+                    else:
+                        os.kill(pid, interrupt[1])
+                    interrupted = True
                 for match in _PROMPT.finditer(output, cursor):
                     cursor = match.end()
                     prompts += 1
-                    os.write(master, answer)
-                if interrupt_at is not None and not interrupted and interrupt_at in output:
-                    os.write(master, b"\x03")
-                    interrupted = True
+                    if not interrupted:
+                        os.write(master, answer)
             elif ended:
                 time.sleep(0.01)
             if status is None:
@@ -76,7 +83,10 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
                     status = child_status
             if ended and status is not None:
                 code = os.waitstatus_to_exitcode(status)
-                return PtyResult(128 - code if code < 0 else code, bytes(output), prompts)
+                echo = termios.tcgetattr(master)[3] & termios.ECHO
+                return PtyResult(
+                    128 - code if code < 0 else code, bytes(output), prompts, echo == initial_echo
+                )
         raise AssertionError(f"PTY timed out with {prompts} prompts: {output!r}")
     finally:
         if status is None:
@@ -120,12 +130,8 @@ class Repo:
     ) -> subprocess.CompletedProcess[bytes]:
         return self.run("agekit", *args, data=data, cwd=cwd, check=False)
 
-    def tty(
-        self, *args: str, answer: bytes = _PASSPHRASE, interrupt_at: bytes | None = None
-    ) -> PtyResult:
-        return terminal(
-            ["agekit", *args], self.root, self.paths, answer=answer, interrupt_at=interrupt_at
-        )
+    def tty(self, *args: str, answer: bytes = _PASSPHRASE) -> PtyResult:
+        return terminal(["agekit", *args], self.root, self.paths, answer=answer)
 
     def script(self, name: str, body: str) -> Path:
         path = self.sandbox / "bin" / name

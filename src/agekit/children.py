@@ -4,9 +4,15 @@ import os
 import shlex
 import signal
 import subprocess
+import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .errors import AgekitError, ExitCode
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def _ignore_interrupt(_signum: int, _frame: object) -> None:
@@ -14,13 +20,107 @@ def _ignore_interrupt(_signum: int, _frame: object) -> None:
     pass
 
 
-def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = None) -> int:
-    """Let the foreground child process handle Ctrl-C and return its exit code."""
-    previous = signal.signal(signal.SIGINT, _ignore_interrupt)
+def _set_foreground(tty: int, group: int) -> None:
+    # Reclaiming the terminal from the child is a background ioctl.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
     try:
-        status = subprocess.run(argv, cwd=cwd, env=child_env, check=False).returncode  # noqa: S603
+        os.tcsetpgrp(tty, group)
     finally:
-        signal.signal(signal.SIGINT, previous)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextmanager
+def _foreground_tty() -> "Iterator[int | None]":
+    try:
+        tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        yield None
+        return
+    try:
+        group = os.getpgrp()
+        if os.tcgetpgrp(tty) != group:
+            yield None
+        else:
+            try:
+                yield tty
+            finally:
+                with suppress(OSError):
+                    _set_foreground(tty, group)
+    finally:
+        os.close(tty)
+
+
+def _signal_group(group: int, signum: int) -> bool:
+    try:
+        os.killpg(group, signum)
+    except (ProcessLookupError, PermissionError):
+        # Darwin can return EPERM for a group that contains only zombies.
+        return False
+    return True
+
+
+def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
+    if tty is None:
+        return process.wait()
+    _set_foreground(tty, process.pid)
+    while True:
+        _, status = os.waitpid(process.pid, os.WUNTRACED)
+        if not os.WIFSTOPPED(status):
+            process.returncode = os.waitstatus_to_exitcode(status)
+            return process.returncode
+        # A child that reached the TTY before the handoff stopped on SIGTTIN/SIGTTOU.
+        # For a deliberate suspension, let the user's shell suspend/resume agekit too.
+        if os.WSTOPSIG(status) not in {signal.SIGTTIN, signal.SIGTTOU}:
+            _set_foreground(tty, os.getpgrp())
+            os.kill(os.getpid(), signal.SIGTSTP)
+            _set_foreground(tty, process.pid)
+        _signal_group(process.pid, signal.SIGCONT)
+
+
+def _stop_child(process: "subprocess.Popen[bytes]", signum: int) -> None:
+    _signal_group(process.pid, signum)
+    _signal_group(process.pid, signal.SIGCONT)
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        process.poll()
+        if not _signal_group(process.pid, 0):
+            break
+        time.sleep(0.02)
+    else:
+        # The leader may have exited while descendants are still using the key.
+        _signal_group(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = None) -> int:
+    """Supervise a command in its own process group without detaching its terminal."""
+    process: subprocess.Popen[bytes] | None = None
+    cancelled: int | None = None
+
+    def cancel(signum: int, _frame: object) -> None:
+        nonlocal cancelled
+        if cancelled is None:
+            cancelled = signum
+            if process is not None:
+                raise SystemExit(128 + signum)
+
+    with _foreground_tty() as tty:
+        handlers = {signal.SIGINT: signal.signal(signal.SIGINT, _ignore_interrupt)}
+        try:
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                handlers[sig] = signal.signal(sig, cancel)
+            process = subprocess.Popen(argv, cwd=cwd, env=child_env, process_group=0)  # noqa: S603
+            if cancelled is not None:
+                raise SystemExit(128 + cancelled)
+            status = _wait_child(process, tty)
+        finally:
+            child, process = process, None  # Do not interrupt shutdown on repeated signals.
+            try:
+                if child is not None and (cancelled is not None or child.returncode is None):
+                    _stop_child(child, cancelled or signal.SIGTERM)
+            finally:
+                for sig, handler in handlers.items():
+                    signal.signal(sig, handler)
     return 128 - status if status < 0 else status
 
 

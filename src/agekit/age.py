@@ -4,6 +4,8 @@ import os
 import re
 import shutil
 import subprocess
+import termios
+from contextlib import suppress
 from pathlib import Path
 
 from .errors import AgekitError, ExitCode
@@ -32,22 +34,23 @@ def require_age() -> None:
     )
 
 
-def require_tty(*, no_input: bool) -> None:
-    """Fail before invoking a tool that needs a controlling terminal."""
+def _open_tty(*, no_input: bool) -> int:
     if not no_input:
         try:
-            fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+            return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
         except OSError:
             pass
-        else:
-            os.close(fd)
-            return
     raise AgekitError(
         "input_required",
         "Passphrase input requires an interactive terminal.",
         ExitCode.AUTH,
         "Provide a verified plaintext --identity for unattended use.",
     )
+
+
+def require_tty(*, no_input: bool) -> None:
+    """Fail before invoking a tool that needs a controlling terminal."""
+    os.close(_open_tty(no_input=no_input))
 
 
 def _run(command: list[str], *, data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -128,15 +131,24 @@ def verify_decrypt(path: Path, identity_path: Path) -> bool:
 
 
 def _passphrase_file(args: list[str], src: Path, dst: Path, *, no_input: bool) -> None:
-    require_tty(no_input=no_input)
-    with private_file(dst) as stream:
-        result = subprocess.run(  # noqa: S603
-            ["age", *args, "--", str(src)],  # noqa: S607
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+    fd = _open_tty(no_input=no_input)
+    try:
+        settings = termios.tcgetattr(fd)
+        try:
+            with private_file(dst) as stream:
+                result = subprocess.run(  # noqa: S603
+                    ["age", *args, "--", str(src)],  # noqa: S607
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+        finally:
+            # age may be interrupted while echo is off. The TTY may also be gone on HUP.
+            with suppress(termios.error):
+                termios.tcsetattr(fd, termios.TCSANOW, settings)
+    finally:
+        os.close(fd)
     if result.returncode:
         dst.unlink()
         raise AgekitError(

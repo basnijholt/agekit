@@ -9,10 +9,7 @@ agekit manages `secrets.nix` / `agenix-rules.nix` and the `.age` files they desc
 From a trusted Git checkout, run the installed `agekit` command, or use `scripts/agekit` from a local agekit checkout (requires `uv`). To install locally: `uv tool install /path/to/agekit`.
 
 ```sh
-agekit init --no-op           # Pick and confirm a passphrase; register the public recipient in your rules.
-agekit doctor                 # Check tools, rules, recipients, and Git settings.
-agekit edit app/token app/config
-agekit check                  # Authenticate all existing rule files with one unlock.
+agekit init --no-op           # Pick and confirm a passphrase.
 ```
 
 For a new repo, start with a `secrets.nix` like this after `init`:
@@ -22,6 +19,14 @@ For a new repo, start with a `secrets.nix` like this after `init`:
   "secrets/app/token.age".publicKeys = [ (builtins.readFile ./recipients/personal.txt) ];
   "secrets/app/config.age".publicKeys = [ (builtins.readFile ./recipients/personal.txt) ];
 }
+```
+
+Then check the setup and write your first secrets:
+
+```sh
+agekit doctor                 # Check tools, rules, recipients, and Git settings.
+agekit edit app/token app/config
+agekit check                  # Authenticate all existing rule files with one unlock.
 ```
 
 ```mermaid
@@ -44,7 +49,7 @@ flowchart LR
 | `set NAME --stdin` | 0 | Encrypt bytes using only public keys. Also supports files and batches. |
 | `edit NAME [NAME ...]` | 1 | Edit files with `$VISUAL` / `$EDITOR`. `--no-diff` suppresses the final decrypted diff. |
 | `rekey [NAME ...]` | 1 | Rotate existing ciphertexts to their current rules. `--stale-only` limits writes to detected drift. |
-| `decrypt NAME --stdout` or `decrypt NAME -o FILE` | 1 | Explicitly release plaintext. The output file is owner-only. |
+| `decrypt NAME --stdout` or `decrypt NAME -o FILE` | 1 | Explicitly release plaintext. File output must be new, is owner-only, and cannot target a managed ciphertext. |
 | `diff [GIT_ARGS...]` / `git [GIT_ARGS...]` | 1 | Inspect decrypted Git changes or history. No textconv cache. |
 | `status` / `list` | 0 | Inspect public shape and optional lockfile drift. |
 | `check` / `verify` | 1 | Inspect and authenticate all existing rule files without printing plaintext. |

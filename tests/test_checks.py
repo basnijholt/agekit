@@ -7,8 +7,8 @@ from agekit.header import read_header
 from tests.support import Repo, envelope
 
 
-def _states(repo: Repo, *, strict: bool = False, code: int = 0) -> dict[str, str]:
-    result = repo.cli("status", "--json", *(["--strict"] if strict else []))
+def _states(repo: Repo, *options: str, strict: bool = False, code: int = 0) -> dict[str, str]:
+    result = repo.cli("status", "--json", *options, *(["--strict"] if strict else []))
     data = envelope(result, "status", code)
     assert set(data) == {"files", "lockfile_active"}
     rows = cast("list[dict[str, str]]", data["files"])
@@ -108,6 +108,39 @@ def test_lock_catches_same_count_rotation_and_ciphertext_drift(repo: Repo) -> No
     envelope(repo.cli("status", "--json"), "status", 2)
 
 
+def test_lock_distinguishes_same_name_in_root_and_nested_rules(repo: Repo) -> None:
+    name = "token.age"
+    nested = repo.root / "nested"
+    nested.mkdir()
+    rules = nested / "secrets.nix"
+    repo.rules({name: [repo.public]})
+    repo.rules({name: [repo.public]}, path=rules)
+    options = ("--rules", str(rules))
+    for flags in [("--write-lock",), options]:
+        envelope(repo.cli("set", name, "--stdin", "--json", *flags, data=b"fixture"), "set", 0)
+    assert _states(repo)[name] == "ok"
+    assert _states(repo, *options) == {name: "ok"}
+    assert json.loads((repo.root / "agekit.lock.json").read_bytes())["files"].keys() == {
+        name,
+        "nested/token.age",
+    }
+
+
+def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) -> None:
+    rules_path = repo.sandbox / "external.nix"
+    repo.rules({"token.age": [repo.public]}, path=rules_path)
+    options = ("--rules", str(rules_path))
+    envelope(repo.cli("set", "token", "--stdin", "--json", *options, data=b"fixture"), "set", 0)
+    assert _states(repo, *options) == {"token.age": "shape_ok"}
+    path = repo.sandbox / "token.age"
+    before = path.read_bytes()
+    result = repo.cli("set", "token", "--stdin", "--write-lock", "--json", *options, data=b"new")
+    envelope(result, "set", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "lockfile_scope"
+    assert path.read_bytes() == before
+    assert not (repo.root / "agekit.lock.json").exists()
+
+
 def test_check_json_authenticates_every_file_without_printing_plaintext(repo: Repo) -> None:
     names = ["a.age", "b.age", "c.age"]
     repo.rules({name: [repo.public] for name in names})
@@ -146,7 +179,7 @@ def test_doctor_json_catches_empty_recipients_git_config_and_bad_backup(repo: Re
     envelope(failed, "doctor", 3)
     problems = {w["code"]: w["file"] for w in json.loads(failed.stdout)["warnings"]}
     assert problems == {
-        "gitattributes": None,
+        "gitattributes": "a.age",
         "cachetextconv": None,
         "empty_recipient": "recipients/m5.txt",
         "invalid_recipient": "recipients/broken.txt",
@@ -164,6 +197,28 @@ def test_doctor_json_catches_empty_recipients_git_config_and_bad_backup(repo: Re
     envelope(repo.cli("doctor", "--json"), "doctor", 5)
     (repo.sandbox / "bin/age").unlink()
     envelope(repo.cli("doctor", "--json"), "doctor", 5)
+
+
+def test_doctor_checks_effective_diff_attributes_for_each_rule(repo: Repo) -> None:
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    nested = repo.root / "nested"
+    nested.mkdir()
+    repo.rules(
+        {name: [repo.public] for name in ("token.age", "secret files/a.age", "secret files/b.age")},
+        path=nested / "secrets.nix",
+    )
+    attrs = repo.root / ".gitattributes"
+    attrs.write_text('*.age diff=age\n"nested/secret files/**" -diff\n')
+    failed = repo.cli("doctor", "--json", cwd=nested)
+    envelope(failed, "doctor", 3)
+    assert [
+        w["file"] for w in json.loads(failed.stdout)["warnings"] if w["code"] == "gitattributes"
+    ] == [
+        "secret files/a.age",
+        "secret files/b.age",
+    ]
+    (nested / ".gitattributes").write_text("*.age diff=age\n")
+    envelope(repo.cli("doctor", "--json", cwd=nested), "doctor", 0)
 
 
 def test_color_follows_tty_and_no_color(repo: Repo) -> None:

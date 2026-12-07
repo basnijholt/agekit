@@ -41,6 +41,15 @@ def require_regular_target(path: Path) -> None:
         raise AgekitError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
 
 
+def write_new_file(path: Path, data: bytes) -> None:
+    """Publish a complete private file, failing if the destination already exists."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".agekit-") as stream:
+        stream.write(data)
+        stream.flush()
+        os.link(stream.name, path)
+
+
 def replace_files(files: "Mapping[Path, bytes]") -> None:
     """Stage all outputs in their destination directories, then replace per file."""
     staged: dict[Path, Path] = {}

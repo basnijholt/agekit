@@ -30,19 +30,24 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Dry run has no filesystem changes and does not unlock. | [`test_dry_run_never_modifies_files_or_unlocks`](tests/test_writes.py#L234) |
 | Diff and log each unlock once, hide age stderr on foreign revisions, work from the launcher, and leave no Git notes even with a globally enabled cache. | [`test_diff_log_and_launcher_use_one_prompt_and_never_write_notes`](tests/test_sessions.py#L32) |
 | Git passthrough cannot override the age driver cache setting and non-TTY/NO_COLOR diffs are unstyled. | [`test_git_rejects_cache_override_and_suppresses_color_when_piped`](tests/test_sessions.py#L57) |
-| The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L287) |
+| The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L309) |
 | An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L94) |
+| TERM/HUP reaches the command group. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L49) |
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L121) |
+| Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L20) |
 | No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L144) |
 | A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L169) |
 | Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L200) |
-| Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L226) |
+| Decrypt file output refuses to clobber anything or write plaintext to an unwritten rule target. | [`test_decrypt_file_output_is_no_clobber_and_not_a_managed_path`](tests/test_sessions.py#L226) |
+| Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L248) |
 | Public header shape agrees with real age-inspect, including classic and PQ armor and observable SSH tags. | [`test_public_header_agrees_with_real_age_inspect`](tests/test_checks.py#L21) |
 | Header-only status detects shape drift and ignores GREASE; it cannot prove integrity. | [`test_status_shape_mismatches_orphans_and_grease`](tests/test_checks.py#L44) |
 | The manifest is opt-in, detects same-count rotation, and distinguishes changed ciphertext from verified metadata. | [`test_lock_catches_same_count_rotation_and_ciphertext_drift`](tests/test_checks.py#L82) |
-| Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L111) |
-| Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L136) |
-| Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L169) |
+| The manifest uses repository-relative paths: nested and root rules cannot collide, and external rules cannot make entries. | [`test_lock_distinguishes_same_name_in_root_and_nested_rules`](tests/test_checks.py#L111), [`test_rules_outside_repo_work_without_lockfile_but_cannot_use_it`](tests/test_checks.py#L129) |
+| Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L144) |
+| Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L169) |
+| Doctor checks Git's effective diff driver per rule, including nested rules and attribute overrides. | [`test_doctor_checks_effective_diff_attributes_for_each_rule`](tests/test_checks.py#L202) |
+| Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L224) |
 | Rules use documented discovery precedence and do not search above the Git root; the launcher uses caller cwd. | [`test_rules_discovery_precedence_and_launcher_outside_checkout`](tests/test_config.py#L16) |
 | Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |
 | Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |

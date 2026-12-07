@@ -13,7 +13,7 @@ from .checks import inspect_file
 from .children import run_child, run_editor
 from .config import safe_path
 from .errors import AgekitError, ExitCode
-from .files import private_file, read_regular, replace_files, require_regular_target
+from .files import private_file, read_regular, replace_files, require_regular_target, write_new_file
 from .gitdiff import require_git, run_git
 from .input import read_sources
 from .manifest import load_manifest
@@ -146,22 +146,25 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
     """Write explicit plaintext output after a complete authenticated decryption."""
     rules = evaluate_rules(config)
     (rule,) = select_rules(rules, [args.target])
+    output = args.output.absolute() if args.output is not None else None
+    unsafe_output = AgekitError(
+        "unsafe_target", "Output must be a new file outside managed paths.", ExitCode.USAGE
+    )
+    if output is not None and (
+        os.path.lexists(output)
+        or output.resolve()
+        in {config.identity, config.locked_key, config.recipient, *(r.path for r in rules.values())}
+    ):
+        raise unsafe_output
     with KeySession(config, rules) as session:
-        key = session.identity
-        if args.output is not None:
-            output = args.output.absolute()
-            if output.resolve() in {rule.path, key}:
-                raise AgekitError(
-                    "unsafe_target",
-                    "Output cannot replace the identity or ciphertext.",
-                    ExitCode.USAGE,
-                )
-            require_regular_target(output)
-        data = age.decrypt_bytes(rule.path, key)
-        if args.output is None:
+        data = age.decrypt_bytes(rule.path, session.identity)
+        if output is None:
             sys.stdout.buffer.write(data)
         else:
-            replace_files({output: data})
+            try:
+                write_new_file(output, data)
+            except FileExistsError:
+                raise unsafe_output from None
     return 0
 
 

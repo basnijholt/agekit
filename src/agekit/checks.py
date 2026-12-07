@@ -64,7 +64,7 @@ def inspect_file(rule: "Rule", lock: "Manifest") -> FileStatus:
 def _lock_status(rule: "Rule", lock: "Manifest") -> FileStatus:
     if not lock.active:
         return FileStatus(rule.name, "shape_ok", "anonymous_recipients")
-    entry = lock.entries.get(rule.name)
+    entry = lock.entry_for(rule)
     if entry is None:
         return FileStatus(rule.name, "unverified", "no_lock_entry")
     if entry.armor != rule.armor or entry.recipients != fingerprints(rule):
@@ -142,15 +142,36 @@ def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result
     )
 
 
-def _git_findings(config: "RepoConfig") -> list[CheckFinding]:
-    warnings = []
-    attrs = safe_path(config.root, ".gitattributes")
-    try:
-        lines = attrs.read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):
-        lines = []
-    if not any(line.split()[:1] == ["*.age"] and "diff=age" in line.split()[1:] for line in lines):
-        warnings.append(CheckFinding("gitattributes", "Expected *.age diff=age in .gitattributes."))
+def _attribute_findings(config: "RepoConfig", rules: "dict[str, Rule]") -> list[CheckFinding]:
+    paths: dict[bytes, str | None] = {
+        os.fsencode(os.path.relpath(rule.path, config.root)): rule.name for rule in rules.values()
+    }
+    if not paths:
+        paths = {b"agekit-doctor.age": None}  # Check for a default driver in an empty repo.
+    result = subprocess.run(
+        ["git", "check-attr", "-z", "--stdin", "diff"],  # noqa: S607
+        cwd=config.root,
+        input=b"".join(path + b"\0" for path in paths),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        return [CheckFinding("gitattributes", "Could not check effective Git diff attributes.")]
+    fields = result.stdout.split(b"\0")
+    enabled = {
+        path
+        for path, attr, value in zip(fields[::3], fields[1::3], fields[2::3], strict=False)
+        if attr == b"diff" and value == b"age"
+    }
+    return [
+        CheckFinding("gitattributes", "Expected the effective Git diff attribute to be age.", name)
+        for path, name in paths.items()
+        if path not in enabled
+    ]
+
+
+def _git_findings(config: "RepoConfig", rules: "dict[str, Rule]") -> list[CheckFinding]:
+    warnings = _attribute_findings(config, rules)
     result = subprocess.run(
         ["git", "config", "--type=bool", "--get", "diff.age.cachetextconv"],  # noqa: S607
         cwd=config.root,
@@ -225,13 +246,15 @@ def doctor(config: "RepoConfig") -> Result:
             tools[name] = False
         else:
             tools[name] = True
-    if tools["git"]:
-        errors.extend(_git_findings(config))
+    rules = {}
     if tools["nix"]:
         try:
-            errors.extend(_rule_findings(evaluate_rules(config)))
+            rules = evaluate_rules(config)
+            errors.extend(_rule_findings(rules))
         except AgekitError as exc:
             errors.append(CheckFinding(exc.code, exc.message))
+    if tools["git"]:
+        errors.extend(_git_findings(config, rules))
     errors.extend(_recipient_findings(config.root))
     errors.extend(_backup_findings(config))
     warnings = errors.copy()
