@@ -16,7 +16,7 @@ from .header import read_header
 from .manifest import ciphertext_digest, fingerprints, load_manifest
 from .output import CheckFinding, Result
 from .recipients import parse_recipient
-from .rules import evaluate_rules, nix_command
+from .rules import evaluate_rules, is_toml_rules, nix_command
 from .session import KeySession
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 _ISSUES = {
     "empty_recipient": "Rule contains an empty recipient.",
     "invalid_recipient": "Rule contains a malformed recipient.",
-    "invalid_recipients": "Rule does not have a publicKeys list.",
+    "invalid_recipients": "Rule must provide a list of recipients.",
     "duplicate_recipient": "Rule repeats a recipient.",
     "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
 }
@@ -244,17 +244,20 @@ def _backup_findings(config: "RepoConfig") -> list[CheckFinding]:
 def doctor(config: "RepoConfig") -> Result:
     """Check dependencies, Git settings, rules, recipients and backup headers."""
     errors = []
+    has_rules = config.rules is not None and config.rules.is_file()
+    needs_nix = has_rules and not is_toml_rules(config.rules)
     tools: dict[str, bool] = {"op": shutil.which("op") is not None}
     for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
         try:
             probe()
         except AgekitError as exc:
-            errors.append(CheckFinding(exc.code, exc.message))
+            if name != "nix" or needs_nix:
+                errors.append(CheckFinding(exc.code, exc.message))
             tools[name] = False
         else:
             tools[name] = True
     rules = {}
-    if tools["nix"]:
+    if not needs_nix or tools["nix"]:
         try:
             rules = evaluate_rules(config)
             errors.extend(_rule_findings(rules))
@@ -271,7 +274,7 @@ def doctor(config: "RepoConfig") -> Result:
     if errors:
         exit_code = (
             ExitCode.DEPENDENCY
-            if not all(tools[t] for t in ("age", "nix", "git"))
+            if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
             else ExitCode.CHECK
         )
         error = AgekitError("doctor_failed", "Environment did not pass diagnostics.", exit_code)

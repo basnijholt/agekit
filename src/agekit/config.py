@@ -81,6 +81,8 @@ def _rules_path(start: Path, root: Path, override: object, configured: object) -
                 start / "secrets.nix",
                 *((start.parents[i] / "agenix-rules.nix") for i in range(len(ancestors))),
                 root / "secrets.nix",
+                start / "secrets.toml",
+                root / "secrets.toml",
             )
             if p.is_file()
         ),

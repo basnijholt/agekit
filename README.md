@@ -2,7 +2,7 @@
 
 **Unlock once. Edit, rotate, or review a whole agenix repository.**
 
-agekit manages `secrets.nix` / `agenix-rules.nix` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3, Nix, and Git as external tools. The 1Password CLI is optional.
+agekit manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3 and Git as external tools. Nix is only needed for Nix rules. The 1Password CLI is optional.
 
 ## 30-second start
 
@@ -21,6 +21,16 @@ For a new repo, start with a `secrets.nix` like this after `init`:
 }
 ```
 
+Or use `secrets.toml` to manage the same files without Nix:
+
+```toml
+[files."secrets/app/token.age"]
+recipients = [{ file = "recipients/personal.txt" }]
+
+[files."secrets/app/config.age"]
+recipients = [{ file = "recipients/personal.txt" }]
+```
+
 Then check the setup and write your first secrets:
 
 ```sh
@@ -36,7 +46,7 @@ flowchart LR
     K --> O[Optional 1Password document]
     B --> S[Temporary verified session]
     O --> S
-    P --> R[agenix rules]
+    P --> R[Nix or TOML rules]
     R --> C[Ciphertexts]
     S --> C
 ```
@@ -56,7 +66,7 @@ flowchart LR
 | `doctor` | 0 | Diagnose dependencies, Git config, recipients, rules, and backups. |
 | `exec -- CMD [ARGS...]` / `shell` | 1 | Reuse an unlocked identity in a command tree or an interactive shell. |
 
-Use `agekit COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rules use paths relative to their Nix file.
+Use `agekit COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rule paths are relative to the rules file.
 
 ### Automation
 

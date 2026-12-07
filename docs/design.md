@@ -1,8 +1,8 @@
 # agekit design
 
-## Why direct Nix and age?
+## Why direct rule evaluation and age?
 
-Nix is the authority for agenix rule evaluation. age is the authority for cryptography, passphrase prompts, and authentication. agekit projects the rule set with one `nix-instantiate --eval --strict --json` call (or one `nix eval --json` call if the classic binary is absent). It passes each rule's recipient list and `armor` directly to age.
+Nix is the authority for evaluating agenix rules. agekit projects Nix rules with one `nix-instantiate --eval --strict --json` call (or one `nix eval --json` call if the classic binary is absent). For TOML rules, it uses Python's standard-library `tomllib` instead; Nix is not required. Both formats produce the same validated rules. age is the authority for cryptography, passphrase prompts, and authentication, and receives each rule's recipients and `armor` setting.
 
 Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://github.com/ryantm/agenix/pull/366) closed unmerged on 2026-04-03; `agenix -c` is SSH-only, and `ragenix` does not provide PQ support. An agenix rekey evaluates a listing and evaluates recipient and armor attributes per file (2N+1 Nix evaluations). A single projection also exposes blank recipients before encrypting instead of letting an empty input fail late.
 
@@ -22,9 +22,26 @@ Only public metadata enters the lockfile: version 1, a `files` map keyed by repo
 
 `--repo` or `AGEKIT_REPO` sets the discovery directory (default: cwd). The nearest Git root, or the discovery directory if none, contains `.agekit.toml` and `agekit.lock.json`. A rule's targets are relative to the rules file directory.
 
-Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > TOML `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix`. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; TOML paths are relative to the root.
+Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > `.agekit.toml` `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix` > local `secrets.toml` > root `secrets.toml`. Discovery does not look for TOML rules in intermediate ancestors or search above the Git root. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; paths configured in `.agekit.toml` are relative to the root.
 
 Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+
+### TOML rules
+
+A `.toml` rules file (extension matched case-insensitively) has a required `[files]` table and an optional `[groups]` table; no other top-level keys are allowed. An empty `[files]` table is valid. Each file uses a canonical `.age` path and has a required `recipients` array and optional boolean `armor` (default `false`). Groups are named recipient arrays that expand in list order. Use the same item syntax in either array:
+
+```toml
+[groups]
+personal = [{ file = "recipients/personal.txt" }]
+server = [{ key = "age1pq1..." }] # Replace with the server's public recipient.
+operators = ["personal", "server"]
+
+[files."secrets/app/config.age"]
+recipients = ["operators"]
+armor = true
+```
+
+A string references a group, `{ file = "..." }` reads a regular UTF-8 file containing one public recipient, and `{ key = "..." }` supplies a public recipient inline. Both ciphertext and recipient-file paths are relative to the rules file and disallow parent traversal and symlinks. Group references must exist and cannot form cycles, even in unused groups. Expansion preserves repeated recipients so they produce the same findings as Nix rules; a recipient file is read once per evaluation.
 
 ## Lifecycle and trust
 
@@ -134,12 +151,12 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant C as edit
-    participant N as Nix
+    participant R as Rules
     participant S as KeySession
     participant A as age
     participant E as Editor
     participant F as Ciphertexts
-    C->>N: Evaluate once; validate targets
+    C->>R: Evaluate once; validate targets
     C->>S: Request identity once
     C->>A: Authenticate and decrypt all existing targets
     loop Each target
@@ -159,11 +176,11 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant C as rekey
-    participant N as Nix
+    participant R as Rules
     participant S as KeySession
     participant A as age
     participant F as Ciphertexts
-    C->>N: Evaluate once; preflight
+    C->>R: Evaluate once; preflight
     C->>S: Request identity once
     loop All selected existing files
         C->>A: Decrypt into memory

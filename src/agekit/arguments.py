@@ -45,7 +45,7 @@ def _globals() -> _Parser:
     parser = _Parser(add_help=False, argument_default=argparse.SUPPRESS)
     for flag, help_text in (
         ("--repo", "start discovery from this directory instead of cwd"),
-        ("--rules", "explicit agenix rules file"),
+        ("--rules", "explicit rules file (.nix or .toml)"),
         ("--identity", "explicit plaintext or passphrase-encrypted identity"),
         ("--recipient", "personal recipient file, relative to the repository"),
         ("--locked-key", "personal encrypted backup, relative to the repository"),

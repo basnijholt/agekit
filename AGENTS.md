@@ -1,6 +1,6 @@
 # Working on or with agekit
 
-agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix repositories. Let Nix evaluate rules and let age handle cryptography. Unlock once per command; only commands that need an identity may unlock. Keep changes local unless the maintainer separately authorizes publication.
+agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories with agenix or TOML rules. Let Nix evaluate agenix rules, `tomllib` parse TOML rules, and age handle cryptography. Unlock once per command; only commands that need an identity may unlock. Keep changes local unless the maintainer separately authorizes publication.
 
 **Non-goals:** implementing age cryptography, persistent unlock caching, multi-file filesystem transactions, sandboxing arbitrary Nix/Git/editor/child code, proving every anonymous recipient can decrypt, and secure erasure.
 
@@ -54,6 +54,11 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L225) |
 | Rules use documented discovery precedence and do not search above the Git root; the launcher uses caller cwd. | [`test_rules_discovery_precedence_and_launcher_outside_checkout`](tests/test_config.py#L16) |
 | Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |
+| TOML and Nix produce identical rules, recipient findings, and opt-in blank-recipient handling. | [`test_toml_and_nix_rules_are_equivalent`](tests/test_toml_rules.py#L15) |
+| Explicit TOML rules override Nix; TOML discovery is a local/root fallback only. | [`test_toml_discovery_respects_explicit_and_nix_precedence`](tests/test_toml_rules.py#L77) |
+| TOML supports writes, lockfile checks, rekey, decrypt, and Git diagnostics without Nix. Doctor requires Nix only for an existing Nix rules file. | [`test_nix_free_toml_workflow`](tests/test_toml_rules.py#L114), [`test_doctor_skips_nix_only_when_not_needed`](tests/test_toml_rules.py#L163) |
+| TOML rejects malformed documents and invalid schemas, including unused cycles, but accepts an empty files table. | [`test_toml_rejects_invalid_schema_even_in_unused_groups`](tests/test_toml_rules.py#L205), [`test_toml_empty_files_table_is_valid`](tests/test_toml_rules.py#L221), [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L229) |
+| TOML recipient files are safe, regular, readable UTF-8 files even in unused groups, and read at most once per evaluation. Each item supplies at most one recipient. | [`test_toml_recipient_file_errors_in_unused_groups`](tests/test_toml_rules.py#L251), [`test_toml_recipient_file_cache_and_single_key_validation`](tests/test_toml_rules.py#L267) |
 | Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |
 | Explicit CLI identity overrides ambient identity; configured recipients govern verification. | [`test_explicit_toml_personal_key_and_environment_identity`](tests/test_config.py#L100) |
 | --repo resolves targets against the selected rules, not the caller’s files. | [`test_repo_override_targets_rules_not_the_callers_files`](tests/test_config.py#L120) |

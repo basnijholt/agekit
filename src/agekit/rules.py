@@ -1,17 +1,21 @@
-"""Evaluate agenix rules once and validate paths and recipients."""
+"""Load Nix or TOML rules and validate paths and recipients."""
 
 import json
 import shutil
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import files
 from .config import relative_path, safe_path
 from .errors import AgekitError, ExitCode
 from .recipients import Recipient, parse_recipient
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .config import RepoConfig
 
 _EXPRESSION = (
@@ -84,6 +88,106 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     return tuple(recipients.values()), tuple(sorted(issues))
 
 
+def is_toml_rules(path: Path | None) -> bool:
+    """Identify TOML rules by their file extension."""
+    return path is not None and path.suffix.lower() == ".toml"
+
+
+def _invalid_rule(message: str) -> AgekitError:
+    return AgekitError("invalid_rule", message, ExitCode.USAGE)
+
+
+def _toml_key(item: object, base: Path, cache: dict[Path, str]) -> str:
+    if not isinstance(item, dict) or len(item) != 1:
+        raise _invalid_rule("Expected a group name or a single file or key field.")
+    ((kind, value),) = item.items()
+    if kind not in {"file", "key"} or not isinstance(value, str):
+        raise _invalid_rule("Recipient file and key fields must be strings.")
+    if kind == "key":
+        return value
+    try:
+        path = safe_path(base, value)
+        if path not in cache:
+            cache[path] = files.read_regular(path).decode("utf-8")
+        return cache[path]
+    except (OSError, UnicodeDecodeError):
+        raise AgekitError(
+            "rules_eval", "Failed to read recipient file referenced by rules.", ExitCode.USAGE
+        ) from None
+
+
+def _toml_items(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise _invalid_rule("Expected a list of recipient items.")
+    return value
+
+
+def _toml_keys(
+    items: object,
+    groups: dict[str, object],
+    expanded: dict[str, list[str]],
+    base: Path,
+    cache: dict[Path, str],
+) -> list[str]:
+    # The insertion-ordered stack retains each active group's position during DFS.
+    # The unnamed frame holds the input list, which need not be a group.
+    active: dict[str | None, tuple[Iterator[object], list[str]]] = {
+        None: (iter(_toml_items(items)), [])
+    }
+    while True:
+        name = next(reversed(active))
+        cursor, keys = active[name]
+        for item in cursor:
+            if not isinstance(item, str):
+                keys.append(_toml_key(item, base, cache))
+            elif item in expanded:
+                keys.extend(expanded[item])
+            elif item in active:
+                raise _invalid_rule("Recipient groups must not form cycles.")
+            elif item in groups:
+                active[item] = (iter(_toml_items(groups[item])), [])
+                break
+            else:
+                raise _invalid_rule("Unknown recipient group.")
+        else:
+            if name is None:
+                return keys
+            expanded[name] = keys
+            del active[name]
+            active[next(reversed(active))][1].extend(keys)
+
+
+def _toml_rules(path: Path) -> dict[str, Rule]:
+    try:
+        with path.open("rb") as stream:
+            raw = tomllib.load(stream)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise AgekitError("rules_eval", "Failed to parse TOML rules.", ExitCode.USAGE) from None
+    if raw.keys() - {"files", "groups"}:
+        raise _invalid_rule("Only files and groups are allowed in TOML rules.")
+    definitions = raw.get("files")
+    groups = raw.get("groups", {})
+    if not isinstance(definitions, dict) or not isinstance(groups, dict):
+        raise _invalid_rule("TOML rules need a files table and may include a groups table.")
+
+    cache: dict[Path, str] = {}
+    expanded: dict[str, list[str]] = {}
+    for group in groups:
+        if group not in expanded:
+            _toml_keys([group], groups, expanded, path.parent, cache)
+
+    rules = {}
+    for name, value in definitions.items():
+        if not isinstance(value, dict) or value.keys() - {"recipients", "armor"}:
+            raise _invalid_rule("Malformed TOML file rule.")
+        keys = _toml_keys(value.get("recipients"), groups, expanded, path.parent, cache)
+        # Feed the same projection to the validator as the Nix evaluator does.
+        rules[name] = _rule(
+            path.parent, name, {"publicKeys": keys, "armor": value.get("armor", False)}
+        )
+    return rules
+
+
 def nix_command() -> list[str]:
     """Select the classic evaluator, falling back only when it is absent."""
     if shutil.which("nix-instantiate"):
@@ -94,12 +198,14 @@ def nix_command() -> list[str]:
 
 
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
-    """Run exactly one Nix evaluation and validate the resulting rule map."""
+    """Load TOML or evaluate Nix once, then validate the rule map."""
     rules = config.rules
     if rules is None or not rules.is_file():
         raise AgekitError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
+    if is_toml_rules(rules):
+        return _toml_rules(rules)
     command = nix_command()
     args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
     if command[0] == "nix":

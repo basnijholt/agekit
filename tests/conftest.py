@@ -8,8 +8,7 @@ import pytest
 from tests.support import Repo
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Repo:
+def _repo(tmp_path: Path, *, with_nix: bool) -> Repo:
     root = tmp_path / "repo"
     root.mkdir()
     paths = {}
@@ -21,24 +20,16 @@ def repo(tmp_path: Path) -> Repo:
     git_config.write_text('[diff "age"]\n  cachetextconv = true\n')
     directory = tmp_path / "bin"
     directory.mkdir()
-    for tool in (
-        "age",
-        "age-keygen",
-        "age-inspect",
-        "git",
-        "nix-instantiate",
-        "nix",
-        "sh",
-        "ssh-keygen",
-        "uv",
-    ):
+    tools = ("age", "age-keygen", "age-inspect", "git", "sh", "ssh-keygen", "uv")
+    nix_tools = ("nix-instantiate", "nix") if with_nix else ()
+    for tool in (*tools, *nix_tools):
         source = shutil.which(tool)
         if source is None:
-            if tool in {"nix", "nix-instantiate"}:
+            if tool in nix_tools:
                 continue
             pytest.fail(f"Integration tests require {tool}")
         (directory / tool).symlink_to(Path(source).absolute())
-    if not any((directory / tool).exists() for tool in ("nix-instantiate", "nix")):
+    if with_nix and not any((directory / tool).exists() for tool in nix_tools):
         pytest.fail("Integration tests require Nix")
     paths.update(
         PATH=str(directory),
@@ -65,3 +56,13 @@ def repo(tmp_path: Path) -> Repo:
     (directory / "agekit").symlink_to(entrypoint)
     result.key, result.public = result.generate("identity")
     return result
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Repo:
+    return _repo(tmp_path, with_nix=True)
+
+
+@pytest.fixture
+def nix_free_repo(tmp_path: Path) -> Repo:
+    return _repo(tmp_path, with_nix=False)
