@@ -41,7 +41,9 @@ recipients = ["operators"]
 armor = true
 ```
 
-A string references a group, `{ file = "..." }` reads a regular UTF-8 file containing one public recipient, and `{ key = "..." }` supplies a public recipient inline. Both ciphertext and recipient-file paths are relative to the rules file and disallow parent traversal and symlinks. Group references must exist and cannot form cycles, even in unused groups. Expansion preserves repeated recipients so they produce the same findings as Nix rules; a recipient file is read once per evaluation.
+A string references a group, `{ file = "..." }` reads a regular UTF-8 file containing one public recipient, and `{ key = "..." }` supplies a public recipient inline. As in Nix rules, surrounding whitespace (including a trailing newline) is allowed, but an embedded newline is not. Group references must exist and cannot form cycles, even in unused groups. Expansion preserves repeated recipients so they produce the same findings as Nix rules; a recipient file is read once per evaluation.
+
+Ciphertext and recipient-file paths are relative to the directory of the selected rules filename, not the target directory if the rules file is a symlink. This applies to both discovered and explicitly selected TOML rules. Ciphertext and recipient-file paths still disallow parent traversal and symlinks.
 
 Unused groups are validated without being expanded. For a file rule, agekit visits a shared group at most twice: a third visit cannot add a recipient or change a finding. This keeps validation proportional to the group definitions without imposing a size limit on valid recipient lists.
 

@@ -32,13 +32,14 @@ assert toml == nix
 def test_toml_and_nix_rules_are_equivalent(repo: Repo) -> None:
     _, other = repo.generate("other")
     _, classic = repo.generate("classic", pq=False)
+    inline = json.dumps(other + "\n")
     (repo.root / "public.txt").write_text(repo.public + "\n")
     (repo.root / "blank.txt").write_text(" \t\n")
     (repo.root / "policy.TOML").write_text(f"""
 [groups]
 both = ["personal", "other"]
 personal = [{{ file = "public.txt" }}]
-other = [{{ key = "{other}" }}]
+other = [{{ key = {inline} }}]
 [files."good.age"]
 recipients = ["both"]
 armor = true
@@ -54,7 +55,7 @@ recipients = []
     (repo.root / "policy.rules").write_text(f"""
 let
   personal = builtins.readFile ./public.txt;
-  both = [ personal "{other}" ];
+  both = [ personal {inline} ];
 in {{
   "good.age" = {{ publicKeys = both; armor = true; }};
   "issues.age".publicKeys = both ++ [ personal "{classic}" " " "invalid" ];
@@ -66,6 +67,7 @@ in {{
     _assert_nix_parity(
         repo,
         """
+assert toml['good.age'].issues == ()
 assert toml['issues.age'].issues == (
     'duplicate_recipient', 'empty_recipient', 'invalid_recipient', 'mixed_recipients'
 )
@@ -167,10 +169,15 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
 
 
 @pytest.mark.parametrize("selection", ["discovery", "cli", "config", "environment"])
-def test_symlinked_toml_rules_use_selected_filename(nix_free_repo: Repo, selection: str) -> None:
+def test_symlinked_toml_rules_use_selected_path(nix_free_repo: Repo, selection: str) -> None:
     repo = nix_free_repo
-    (repo.root / "policy").write_text("[files]\n")
-    (repo.root / "secrets.toml").symlink_to("policy")
+    policies = repo.root / "policies"
+    policies.mkdir()
+    (policies / "policy").write_text('[files."a.age"]\nrecipients = [{file = "public.txt"}]\n')
+    _, other = repo.generate("other")
+    (policies / "public.txt").write_text(other)
+    (repo.root / "public.txt").write_text(repo.public)
+    (repo.root / "secrets.toml").symlink_to("policies/policy")
     (repo.root / ".gitattributes").write_text("*.age diff=age\n")
     repo.run("git", "config", "diff.age.cachetextconv", "false")
     args: tuple[str, ...] = ()
@@ -180,7 +187,16 @@ def test_symlinked_toml_rules_use_selected_filename(nix_free_repo: Repo, selecti
         (repo.root / ".agekit.toml").write_text('rules = "secrets.toml"\n')
     elif selection == "environment":
         repo.paths["RULES"] = "secrets.toml"
-    assert envelope(repo.cli("status", "--json", *args), "status", 0)["files"] == []
+    plaintext = b"symlinked policy fixture"
+    result = repo.cli("set", "a", "--stdin", "--write-lock", "--json", *args, data=plaintext)
+    envelope(result, "set", 0)
+    assert not (policies / "a.age").exists()
+    assert repo.run("age", "-d", "-i", str(repo.key), "a.age").stdout == plaintext
+    status = envelope(repo.cli("status", "--strict", "--json", *args), "status", 0)
+    assert status == {
+        "files": [{"name": "a.age", "status": "ok", "reason": None}],
+        "lockfile_active": True,
+    }
     result = repo.cli("doctor", "--json", *args)
     envelope(result, "doctor", 0)
     body = json.loads(result.stdout)

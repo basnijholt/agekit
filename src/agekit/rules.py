@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 from . import files
-from .config import relative_path, safe_path
+from .config import is_toml_rules, relative_path, safe_path
 from .errors import AgekitError, ExitCode
 from .recipients import Recipient, parse_recipient
 
 if TYPE_CHECKING:
     from .config import RepoConfig
+
+__all__ = ["Rule", "evaluate_rules", "is_toml_rules", "nix_command", "select_rules"]
 
 _EXPRESSION = (
     "{ rulesFile }: builtins.mapAttrs "
@@ -88,11 +90,6 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     if "mlkem768x25519" in kinds and len(kinds) > 1:
         issues.add("mixed_recipients")
     return tuple(recipients.values()), tuple(sorted(issues))
-
-
-def is_toml_rules(path: Path | None) -> bool:
-    """Identify TOML rules by their file extension."""
-    return path is not None and path.suffix.lower() == ".toml"
 
 
 def _invalid_rule(message: str) -> AgekitError:
