@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from .errors import AgekitError, ExitCode
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
     from typing import BinaryIO
 
 
@@ -41,6 +41,17 @@ def require_regular_target(path: Path) -> None:
         raise AgekitError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
 
 
+def check_target_conflicts(paths: "Iterable[Path]") -> None:
+    """Reject batches that would need a target to be both a file and a directory."""
+    targets = {path.resolve() for path in paths}
+    if any(parent in targets for path in targets for parent in path.parents):
+        raise AgekitError(
+            "unsafe_target",
+            "Target paths must not overlap as files and directories.",
+            ExitCode.USAGE,
+        )
+
+
 def write_new_file(path: Path, data: bytes) -> None:
     """Publish a complete private file, failing if the destination already exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,6 +63,7 @@ def write_new_file(path: Path, data: bytes) -> None:
 
 def replace_files(files: "Mapping[Path, bytes]") -> None:
     """Stage all outputs in their destination directories, then replace per file."""
+    check_target_conflicts(files)
     staged: dict[Path, Path] = {}
     for path in files:
         require_regular_target(path)

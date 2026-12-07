@@ -106,6 +106,52 @@ time.sleep(15)""",
     assert not list(repo.runtime.iterdir())
 
 
+def test_exec_sigint_stops_child_before_session_cleanup_without_tty(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    repo.fake_op()
+    shutdown = repo.sandbox / "exec-interrupted"
+    child = repo.script(
+        "child",
+        f"""import os, signal, time
+from pathlib import Path
+key = Path(os.environ['AGEKIT_IDENTITY'])
+def stop(signum, frame):
+    time.sleep(0.1)
+    assert key.is_file()
+    Path({str(shutdown)!r}).touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGINT, stop)
+print(os.getpid(), flush=True)
+time.sleep(15)""",
+    )
+    with subprocess.Popen(  # noqa: S603
+        [str(repo.sandbox / "bin/agekit"), "exec", "--", str(child)],
+        cwd=repo.root,
+        env=repo.paths,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as process:
+        child_pid = None
+        try:
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 5)[0], "Child did not start"
+            child_pid = int(process.stdout.readline())
+            assert len(list(repo.runtime.iterdir())) == 1
+            os.killpg(process.pid, signal.SIGINT)
+            assert process.communicate(timeout=4) == (b"", b"")
+            assert process.returncode == 130
+        except BaseException:
+            process.kill()
+            if child_pid is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(child_pid, signal.SIGKILL)
+            raise
+    assert shutdown.exists()
+    assert not list(repo.runtime.iterdir())
+
+
 def test_background_exec_accepts_terminal_input_after_fg(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public]})
     reader_pid = repo.sandbox / "reader-pid"

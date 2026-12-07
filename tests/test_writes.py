@@ -114,6 +114,33 @@ def test_batch_preflight_and_empty_recipient_opt_in(repo: Repo) -> None:
     assert repo.cli("set", "b", "--stdin", "--skip-empty-recipients", data=b"no").returncode == 3
 
 
+@pytest.mark.parametrize("options", [(), ("--dry-run",)], ids=["write", "dry-run"])
+def test_batch_preflight_rejects_overlapping_targets(repo: Repo, options: tuple[str, ...]) -> None:
+    names = ("existing.age", "bundle.age", "bundle.age/child.age")
+    repo.rules({name: [repo.public] for name in names})
+    existing = repo.encrypt(names[0], b"old fixture")
+    before = existing.read_bytes()
+    payload = json.dumps([{"name": name, "text": "new fixture"} for name in names]).encode()
+    result = repo.cli("set", "--batch-json", "-", "--json", *options, data=payload)
+    assert existing.read_bytes() == before
+    assert not (repo.root / "bundle.age").exists()
+    envelope(result, "set", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "unsafe_target"
+
+
+def test_batch_rejects_lockfile_overlap_before_replacing_targets(repo: Repo) -> None:
+    names = ("existing.age", "agekit.lock.json/child.age")
+    repo.rules({name: [repo.public] for name in names})
+    existing = repo.encrypt(names[0], b"old fixture")
+    before = existing.read_bytes()
+    payload = json.dumps([{"name": name, "text": "new fixture"} for name in names]).encode()
+    result = repo.cli("set", "--batch-json", "-", "--json", "--write-lock", data=payload)
+    assert existing.read_bytes() == before
+    assert not (repo.root / "agekit.lock.json").exists()
+    envelope(result, "set", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "unsafe_target"
+
+
 @pytest.mark.parametrize(
     "problem", ["malformed", "checksum", "newline", "duplicate", "mix", "not_list"]
 )

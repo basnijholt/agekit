@@ -21,27 +21,29 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Optional 1Password creation uses the configured document, hides tool output, and retains the imported key. | [`test_init_op_create_uses_configured_document_and_keeps_key`](tests/test_writes.py#L37) |
 | All `set` input modes use zero unlocks; plaintext never enters output or the ciphertext-only manifest. | [`test_set_all_input_modes_never_unlock_or_echo_plaintext`](tests/test_writes.py#L55) |
 | A bad late target aborts the whole batch; explicitly skipped blanks cannot leave an empty recipient set. | [`test_batch_preflight_and_empty_recipient_opt_in`](tests/test_writes.py#L91) |
-| Malformed, newline-containing, duplicate, and mixed PQ/classic keys block affected writes. | [`test_invalid_recipients_block_writes_even_with_skip`](tests/test_writes.py#L120) |
-| Multi-file edit unlocks once; 1Password is called once with no prompts; editor plaintext is private. | [`test_multi_edit_one_prompt_and_op_edit_zero_prompts`](tests/test_writes.py#L141) |
-| Unchanged, aborted, and removed editor files do not modify ciphertext. | [`test_edits_skip_unchanged_aborted_and_removed_files`](tests/test_writes.py#L174) |
-| Interactive edit reuses the same unlock for its final diff and does not create plaintext notes. | [`test_interactive_edit_shows_diff_with_same_unlock`](tests/test_sessions.py#L77) |
-| Six-file rekey prompts once, skips missing targets, and rotates access to exactly the new fixture hosts. | [`test_rekey_six_files_one_prompt_and_recipient_rotation`](tests/test_writes.py#L199) |
-| Rekey authenticates every selected file before changing any ciphertext or manifest. | [`test_rekey_decrypts_every_target_before_any_write`](tests/test_writes.py#L222) |
-| Dry run has no filesystem changes and does not unlock. | [`test_dry_run_never_modifies_files_or_unlocks`](tests/test_writes.py#L236) |
+| Overlapping file and directory targets are rejected without partial writes, including conflicts with the lockfile. | [`test_batch_preflight_rejects_overlapping_targets`](tests/test_writes.py#L118), [`test_batch_rejects_lockfile_overlap_before_replacing_targets`](tests/test_writes.py#L131) |
+| Malformed, newline-containing, duplicate, and mixed PQ/classic keys block affected writes. | [`test_invalid_recipients_block_writes_even_with_skip`](tests/test_writes.py#L147) |
+| Multi-file edit unlocks once; 1Password is called once with no prompts; editor plaintext is private. | [`test_multi_edit_one_prompt_and_op_edit_zero_prompts`](tests/test_writes.py#L168) |
+| Unchanged, aborted, and removed editor files do not modify ciphertext. | [`test_edits_skip_unchanged_aborted_and_removed_files`](tests/test_writes.py#L201) |
+| Interactive edit reuses the same unlock for its final diff and does not create plaintext notes. | [`test_interactive_edit_shows_diff_with_same_unlock`](tests/test_sessions.py#L98) |
+| Six-file rekey prompts once, skips missing targets, and rotates access to exactly the new fixture hosts. | [`test_rekey_six_files_one_prompt_and_recipient_rotation`](tests/test_writes.py#L226) |
+| Rekey authenticates every selected file before changing any ciphertext or manifest. | [`test_rekey_decrypts_every_target_before_any_write`](tests/test_writes.py#L249) |
+| Dry run has no filesystem changes and does not unlock. | [`test_dry_run_never_modifies_files_or_unlocks`](tests/test_writes.py#L263) |
 | Diff and log each unlock once, hide age stderr on foreign revisions, work from the launcher, and leave no Git notes even with a globally enabled cache. | [`test_diff_log_and_launcher_use_one_prompt_and_never_write_notes`](tests/test_sessions.py#L32) |
-| Git passthrough cannot override the age driver cache setting and non-TTY/NO_COLOR diffs are unstyled. | [`test_git_rejects_cache_override_and_suppresses_color_when_piped`](tests/test_sessions.py#L57) |
-| The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L310) |
-| An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L95) |
-| A terminal-reading `exec` started in the background can accept input after `fg`. | [`test_background_exec_accepts_terminal_input_after_fg`](tests/test_lifecycle.py#L109) |
+| Git passthrough cannot override the age driver cache setting and non-TTY/NO_COLOR diffs are unstyled, including after a global Git option. | [`test_git_rejects_cache_override_and_suppresses_color_when_piped`](tests/test_sessions.py#L57), [`test_git_diff_with_global_option_suppresses_configured_color`](tests/test_sessions.py#L78) |
+| The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L331) |
+| An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L116) |
+| A terminal-reading `exec` started in the background can accept input after `fg`. | [`test_background_exec_accepts_terminal_input_after_fg`](tests/test_lifecycle.py#L155) |
 | TERM/HUP reaches the command group when agekit owns it. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L59) |
-| Git shuts down before the session key is removed, including its pager on TERM and a non-TTY Git command on SIGINT. | [`test_git_pager_stops_before_session_cleanup`](tests/test_lifecycle.py#L142), [`test_git_sigint_stops_git_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L180) |
-| Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L122) |
+| Without a controlling terminal, SIGINT to agekit's process group stops the exec child before removing the session key and returns 130. | [`test_exec_sigint_stops_child_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L109) |
+| Git shuts down before the session key is removed, including its pager on TERM and a non-TTY Git command on SIGINT. | [`test_git_pager_stops_before_session_cleanup`](tests/test_lifecycle.py#L188), [`test_git_sigint_stops_git_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L226) |
+| Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L143) |
 | Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L30) |
-| No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L145) |
-| A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L170) |
-| Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L201) |
-| Decrypt file output refuses to clobber anything or write plaintext to an unwritten rule target. | [`test_decrypt_file_output_is_no_clobber_and_not_a_managed_path`](tests/test_sessions.py#L227) |
-| Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L249) |
+| No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L166) |
+| A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L191) |
+| Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L222) |
+| Decrypt file output refuses to clobber anything or write plaintext to an unwritten rule target. | [`test_decrypt_file_output_is_no_clobber_and_not_a_managed_path`](tests/test_sessions.py#L248) |
+| Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L270) |
 | Public header shape agrees with real age-inspect, including classic and PQ armor and observable SSH tags. | [`test_public_header_agrees_with_real_age_inspect`](tests/test_checks.py#L21) |
 | Header-only status detects shape drift and ignores GREASE; it cannot prove integrity. | [`test_status_shape_mismatches_orphans_and_grease`](tests/test_checks.py#L44) |
 | The manifest is opt-in, detects same-count rotation, and distinguishes changed ciphertext from verified metadata. | [`test_lock_catches_same_count_rotation_and_ciphertext_drift`](tests/test_checks.py#L82) |
@@ -55,12 +57,12 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |
 | Explicit CLI identity overrides ambient identity; configured recipients govern verification. | [`test_explicit_toml_personal_key_and_environment_identity`](tests/test_config.py#L100) |
 | --repo resolves targets against the selected rules, not the caller’s files. | [`test_repo_override_targets_rules_not_the_callers_files`](tests/test_config.py#L120) |
-| Init honors the configured name and later commands discover its backup. | [`test_init_uses_configured_name_for_later_unlock`](tests/test_writes.py#L262) |
-| Vim and Neovim do not persist undo or backup files, even if user config enables them. | [`test_vim_family_edit_disables_user_config_persistence`](tests/test_writes.py#L281) |
-| Edit authenticates every existing target before opening the first editor. | [`test_edit_decrypts_every_target_before_launching_editor`](tests/test_writes.py#L300) |
-| The editor’s terminal output does not enter captured JSON or stderr. | [`test_editor_terminal_io_stays_out_of_captured_json`](tests/test_lifecycle.py#L233) |
-| Both ends of a shell pipeline can read from the terminal. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L261), [`test_exec_pipeline_producer_can_read_terminal_stdin`](tests/test_lifecycle.py#L309) |
-| Cancellation sent to agekit in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L325) |
+| Init honors the configured name and later commands discover its backup. | [`test_init_uses_configured_name_for_later_unlock`](tests/test_writes.py#L289) |
+| Vim and Neovim do not persist undo or backup files, even if user config enables them. | [`test_vim_family_edit_disables_user_config_persistence`](tests/test_writes.py#L308) |
+| Edit authenticates every existing target before opening the first editor. | [`test_edit_decrypts_every_target_before_launching_editor`](tests/test_writes.py#L327) |
+| The editor’s terminal output does not enter captured JSON or stderr. | [`test_editor_terminal_io_stays_out_of_captured_json`](tests/test_lifecycle.py#L279) |
+| Both ends of a shell pipeline can read from the terminal. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L307), [`test_exec_pipeline_producer_can_read_terminal_stdin`](tests/test_lifecycle.py#L355) |
+| Cancellation sent to agekit in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L371) |
 | Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L234) |
 | Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L250) |
 | SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L271) |

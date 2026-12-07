@@ -180,7 +180,7 @@ def run_child(
         editor_tty = tty if terminal_io else None
 
         def interrupt(signum: int, frame: object) -> None:
-            if cancel_on_sigint:
+            if cancel_on_sigint or tty is None:
                 cancel(signum, frame)
 
         with _child_signals(interrupt, cancel):

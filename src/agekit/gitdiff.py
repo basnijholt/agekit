@@ -52,7 +52,9 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
         os.pathsep.join([package_root, python_path]) if python_path else package_root
     )
     child_args = ["diff", *args] if diff else args.copy()
-    if child_args[:1] == ["diff"] and not color_enabled():
+    no_color = not color_enabled()
+    color_args = ["-c", "color.ui=never", "-c", "color.diff=never"] if no_color else []
+    if child_args[:1] == ["diff"] and no_color:
         boundary = child_args.index("--") if "--" in child_args else len(child_args)
         # Override any color flags without adding an option after bare path operands.
         last_color = max(
@@ -71,6 +73,7 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
             "diff.age.cachetextconv=false",
             "-c",
             f"diff.age.textconv={command}",
+            *color_args,
             *child_args,
         ],
         cwd,

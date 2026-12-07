@@ -13,7 +13,14 @@ from .checks import inspect_file
 from .children import run_child, run_editor
 from .config import safe_path
 from .errors import AgekitError, ExitCode
-from .files import private_file, read_regular, replace_files, require_regular_target, write_new_file
+from .files import (
+    check_target_conflicts,
+    private_file,
+    read_regular,
+    replace_files,
+    require_regular_target,
+    write_new_file,
+)
 from .gitdiff import require_git, run_git
 from .input import read_sources
 from .manifest import load_manifest
@@ -30,6 +37,7 @@ if TYPE_CHECKING:
 
 
 def _preflight(rules: "list[Rule]", config: "RepoConfig") -> None:
+    check_target_conflicts(rule.path for rule in rules)
     for rule in rules:
         rule.validate_write(skip_empty=config.skip_empty_recipients)
         if rule.path in {config.identity, config.locked_key, config.recipient}:

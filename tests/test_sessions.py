@@ -74,6 +74,27 @@ def test_git_rejects_cache_override_and_suppresses_color_when_piped(revision_his
     assert b"\x1b[" not in result.output
 
 
+@pytest.mark.parametrize("no_color", [False, True], ids=["pipe", "no-color-tty"])
+def test_git_diff_with_global_option_suppresses_configured_color(
+    revision_history: Repo, *, no_color: bool
+) -> None:
+    repo = revision_history
+    repo.run("git", "config", "color.ui", "always")
+    repo.run("git", "config", "color.diff", "always")
+    args = ("--identity", str(repo.key), "git", "--no-pager", "diff")
+    if no_color:
+        repo.paths["NO_COLOR"] = "1"
+        result = repo.tty(*args)
+        assert (result.code, result.prompts) == (0, 0), result.output
+        output = result.output
+    else:
+        piped = repo.cli(*args)
+        assert piped.returncode == 0, piped.stderr
+        output = piped.stdout
+    assert b"\x1b[" not in output
+    assert b"+working cleartext" in output
+
+
 def test_interactive_edit_shows_diff_with_same_unlock(revision_history: Repo) -> None:
     repo = revision_history
     repo.paths["EDITOR"] = str(
