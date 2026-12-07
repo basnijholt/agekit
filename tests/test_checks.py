@@ -28,8 +28,9 @@ def test_public_header_agrees_with_real_age_inspect(repo: Repo, kind: str, *, ar
     path = repo.encrypt("a.age", b"test plaintext", recipient.strip(), armor=armor)
     header = read_header(path)
     actual = json.loads(repo.run("age-inspect", "--json", str(path)).stdout)
+    expected_stanza = {"pq": "mlkem768x25519", "classic": "X25519"}.get(kind, kind)
     assert header.armor is actual["armor"] is armor
-    assert list(header.stanza_types) == actual["stanza_types"]
+    assert list(header.stanza_types) == actual["stanza_types"] == [expected_stanza]
     repo.rules({"a.age": [recipient]}, armor=armor)
     assert _states(repo) == {"a.age": "shape_ok"}
     if kind.startswith("ssh-"):

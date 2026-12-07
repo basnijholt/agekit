@@ -147,7 +147,8 @@ class Repo:
 
     def generate(self, name: str, *, pq: bool = True) -> tuple[Path, str]:
         key = self.sandbox / f"{name}.key"
-        self.run("age-keygen", *(["-pq"] if pq else []), "-o", str(key))
+        # age 1.4 defaults to PQ, so request classic keys explicitly.
+        self.run("age-keygen", "-pq" if pq else "-pq=false", "-o", str(key))
         return key, self.run("age-keygen", "-y", str(key)).stdout.decode().strip()
 
     def rules(

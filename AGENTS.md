@@ -45,13 +45,13 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Decrypt file output refuses to clobber anything or write plaintext to an unwritten rule target. | [`test_decrypt_file_output_is_no_clobber_and_not_a_managed_path`](tests/test_sessions.py#L248) |
 | Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L270) |
 | Public header shape agrees with real age-inspect, including classic and PQ armor and observable SSH tags. | [`test_public_header_agrees_with_real_age_inspect`](tests/test_checks.py#L21) |
-| Header-only status detects shape drift and ignores GREASE; it cannot prove integrity. | [`test_status_shape_mismatches_orphans_and_grease`](tests/test_checks.py#L44) |
-| The manifest is opt-in, detects same-count rotation, and distinguishes changed ciphertext from verified metadata. | [`test_lock_catches_same_count_rotation_and_ciphertext_drift`](tests/test_checks.py#L82) |
-| The manifest uses repository-relative paths: nested and root rules cannot collide, and external rules cannot make entries. | [`test_lock_distinguishes_same_name_in_root_and_nested_rules`](tests/test_checks.py#L111), [`test_rules_outside_repo_work_without_lockfile_but_cannot_use_it`](tests/test_checks.py#L129) |
-| Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L144) |
-| Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L169) |
-| Doctor checks Git's effective diff driver per rule, including nested rules and attribute overrides. | [`test_doctor_checks_effective_diff_attributes_for_each_rule`](tests/test_checks.py#L202) |
-| Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L224) |
+| Header-only status detects shape drift and ignores GREASE; it cannot prove integrity. | [`test_status_shape_mismatches_orphans_and_grease`](tests/test_checks.py#L45) |
+| The manifest is opt-in, detects same-count rotation, and distinguishes changed ciphertext from verified metadata. | [`test_lock_catches_same_count_rotation_and_ciphertext_drift`](tests/test_checks.py#L83) |
+| The manifest uses repository-relative paths: nested and root rules cannot collide, and external rules cannot make entries. | [`test_lock_distinguishes_same_name_in_root_and_nested_rules`](tests/test_checks.py#L112), [`test_rules_outside_repo_work_without_lockfile_but_cannot_use_it`](tests/test_checks.py#L130) |
+| Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L145) |
+| Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L170) |
+| Doctor checks Git's effective diff driver per rule, including nested rules and attribute overrides. | [`test_doctor_checks_effective_diff_attributes_for_each_rule`](tests/test_checks.py#L203) |
+| Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L225) |
 | Rules use documented discovery precedence and do not search above the Git root; the launcher uses caller cwd. | [`test_rules_discovery_precedence_and_launcher_outside_checkout`](tests/test_config.py#L16) |
 | Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |
 | Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |
@@ -63,9 +63,9 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | The editor’s terminal output does not enter captured JSON or stderr. | [`test_editor_terminal_io_stays_out_of_captured_json`](tests/test_lifecycle.py#L279) |
 | Both ends of a shell pipeline can read from the terminal. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L307), [`test_exec_pipeline_producer_can_read_terminal_stdin`](tests/test_lifecycle.py#L355) |
 | Cancellation sent to agekit in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L371) |
-| Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L234) |
-| Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L250) |
-| SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L271) |
+| Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L235) |
+| Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L251) |
+| SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L272) |
 
 ## Architecture
 
