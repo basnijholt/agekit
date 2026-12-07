@@ -32,9 +32,11 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Git passthrough cannot override the age driver cache setting and non-TTY/NO_COLOR diffs are unstyled. | [`test_git_rejects_cache_override_and_suppresses_color_when_piped`](tests/test_sessions.py#L57) |
 | The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L309) |
 | An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L94) |
-| TERM/HUP reaches the command group. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L49) |
+| A terminal-reading `exec` started in the background can accept input after `fg`. | [`test_background_exec_accepts_terminal_input_after_fg`](tests/test_lifecycle.py#L107) |
+| TERM/HUP reaches the command group. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L57) |
+| Git's pager receives cancellation and shuts down before the session key is removed. | [`test_git_pager_stops_before_session_cleanup`](tests/test_lifecycle.py#L140) |
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L121) |
-| Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L20) |
+| Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L28) |
 | No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L144) |
 | A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L169) |
 | Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L200) |

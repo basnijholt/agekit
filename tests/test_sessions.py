@@ -275,7 +275,7 @@ assert os.environ['AGEKIT_SESSION'] == '1'""",
         "-c",
         "print('READY', flush=True); open('/dev/tty').readline()",
     ]
-    interrupted = terminal(argv, repo.root, repo.paths, interrupt=(b"READY", signal.SIGINT))
+    interrupted = terminal(argv, repo.root, repo.paths, action=(b"READY", signal.SIGINT))
     assert (interrupted.code, interrupted.prompts) == (130, 0), interrupted.output
     assert not list(repo.runtime.iterdir())
     marker = repo.sandbox / "ready"

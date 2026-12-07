@@ -12,7 +12,15 @@ import pytest
 from tests.support import terminal
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tests.support import Repo
+
+
+def _kill_recorded_pid(path: Path) -> None:
+    if path.exists() and (pid := path.read_text()):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
@@ -29,7 +37,7 @@ def test_passphrase_interruption_restores_terminal_echo(
         ["agekit", "--no-op", command],
         repo.root,
         repo.paths,
-        interrupt=(b":", sig),
+        action=(b":", sig),
     )
     assert (result.code, result.prompts) == (128 + sig, 1), result.output
     assert result.echo_restored
@@ -87,12 +95,81 @@ time.sleep(15)""",
             assert process.returncode == 128 + sig
         except BaseException:
             process.kill()
-            if ready.exists() and (pid := ready.read_text()):
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(int(pid), signal.SIGKILL)
+            _kill_recorded_pid(ready)
             raise
     if ignores_signal:
         assert not shutdown.exists()
     else:
         assert shutdown.read_text() == str(int(sig))
+    assert not list(repo.runtime.iterdir())
+
+
+def test_background_exec_accepts_terminal_input_after_fg(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    reader_pid = repo.sandbox / "reader-pid"
+    runner_pid = repo.sandbox / "runner-pid"
+    repo.script(
+        "reader",
+        f"""import os
+from pathlib import Path
+Path({str(reader_pid)!r}).write_text(str(os.getpid()))
+with open('/dev/tty') as tty:
+    assert os.tcgetpgrp(tty.fileno()) != os.getpgrp()
+    print('READER_READY', flush=True)
+    assert tty.readline() == 'fixture input\\n'
+    assert os.tcgetpgrp(tty.fileno()) == os.getpgrp()
+print('READER_DONE', flush=True)""",
+    )
+    # Keep the shell in the foreground until the reader starts in the background.
+    script = 'agekit exec --identity "$1" -- reader &\nprintf %s "$!" > "$2"\nread -r _\nfg %1'
+    try:
+        result = terminal(
+            ["sh", "-m", "-c", script, "fixture", str(repo.key), str(runner_pid)],
+            repo.root,
+            repo.paths,
+            action=(b"READER_READY", b"go\nfixture input\n"),
+        )
+    except BaseException:
+        _kill_recorded_pid(reader_pid)
+        _kill_recorded_pid(runner_pid)
+        raise
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert b"READER_DONE" in result.output
+
+
+def test_git_pager_stops_before_session_cleanup(repo: Repo) -> None:
+    name = "a.age"
+    repo.rules({name: [repo.public]})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.encrypt(name, b"old fixture\n")
+    repo.run("git", "add", ".")
+    repo.run("git", "commit", "-qm", "initial")
+    repo.encrypt(name, b"new fixture\n")
+    repo.fake_op()
+    shutdown = repo.sandbox / "pager-shutdown"
+    repo.paths["GIT_PAGER"] = str(
+        repo.script(
+            "pager",
+            f"""import os, signal, sys, time
+from pathlib import Path
+key = Path(os.environ['AGEKIT_TEXTCONV_KEY'])
+def stop(signum, frame):
+    time.sleep(0.1)
+    assert key.is_file()
+    Path({str(shutdown)!r}).write_text(str(signum))
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+assert b'+new fixture\\n' in sys.stdin.buffer.read()
+print('PAGER_READY', flush=True)
+time.sleep(10)""",
+        )
+    )
+    result = terminal(
+        ["agekit", "git", "--paginate", "diff"],
+        repo.root,
+        repo.paths,
+        action=(b"PAGER_READY", signal.SIGTERM),
+    )
+    assert (result.code, result.prompts) == (143, 0), result.output
+    assert shutdown.read_text() == str(int(signal.SIGTERM))
     assert not list(repo.runtime.iterdir())

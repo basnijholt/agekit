@@ -34,7 +34,7 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
     child_env: dict[str, str],
     *,
     answer: bytes = _PASSPHRASE,
-    interrupt: tuple[bytes, signal.Signals] | None = None,
+    action: tuple[bytes, bytes | signal.Signals] | None = None,
 ) -> PtyResult:
     master, slave = pty.openpty()
     initial_echo = termios.tcgetattr(master)[3] & termios.ECHO
@@ -64,12 +64,17 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
                     data = b""  # Linux uses EIO; macOS uses EOF.
                 output.extend(data)
                 ended = not data
-                if interrupt is not None and not interrupted and interrupt[0] in output:
-                    if interrupt[1] == signal.SIGINT:
+                if action is not None and action[0] in output:
+                    response = action[1]
+                    action = None
+                    if isinstance(response, bytes):
+                        os.write(master, response)
+                    elif response == signal.SIGINT:
                         os.write(master, b"\x03")
+                        interrupted = True
                     else:
-                        os.kill(pid, interrupt[1])
-                    interrupted = True
+                        os.kill(pid, response)
+                        interrupted = True
                 for match in _PROMPT.finditer(output, cursor):
                     cursor = match.end()
                     prompts += 1

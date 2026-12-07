@@ -3,11 +3,11 @@
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from . import age
+from .children import run_child
 from .errors import AgekitError, ExitCode
 from .output import color_enabled
 
@@ -55,8 +55,8 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
     if child_args[:1] == ["diff"] and not color_enabled():
         boundary = child_args.index("--") if "--" in child_args else len(child_args)
         child_args.insert(boundary, "--no-color")
-    code = subprocess.run(  # noqa: S603
-        [  # noqa: S607
+    return run_child(
+        [
             "git",
             "-c",
             "diff.age.cachetextconv=false",
@@ -64,11 +64,9 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
             f"diff.age.textconv={command}",
             *child_args,
         ],
-        cwd=cwd,
-        env=child_env,
-        check=False,
-    ).returncode
-    return 128 - code if code < 0 else code
+        cwd,
+        child_env,
+    )
 
 
 def textconv(path: Path) -> int:

@@ -21,31 +21,35 @@ def _ignore_interrupt(_signum: int, _frame: object) -> None:
 
 
 def _set_foreground(tty: int, group: int) -> None:
-    # Reclaiming the terminal from the child is a background ioctl.
+    while True:
+        try:
+            os.tcsetpgrp(tty, group)
+        except InterruptedError:
+            # On Darwin the job-control stop can interrupt the ioctl instead of restarting it.
+            continue
+        return
+
+
+def _return_terminal(tty: int, child_group: int) -> None:
+    if os.tcgetpgrp(tty) != child_group:
+        return  # A background job must not take the terminal from the shell.
+    # Only the hand-back is allowed to change foreground groups from the background.
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
     try:
-        os.tcsetpgrp(tty, group)
+        _set_foreground(tty, os.getpgrp())
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 @contextmanager
-def _foreground_tty() -> "Iterator[int | None]":
+def _controlling_tty() -> "Iterator[int | None]":
     try:
         tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
         yield None
         return
     try:
-        group = os.getpgrp()
-        if os.tcgetpgrp(tty) != group:
-            yield None
-        else:
-            try:
-                yield tty
-            finally:
-                with suppress(OSError):
-                    _set_foreground(tty, group)
+        yield tty
     finally:
         os.close(tty)
 
@@ -62,18 +66,24 @@ def _signal_group(group: int, signum: int) -> bool:
 def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
     if tty is None:
         return process.wait()
-    _set_foreground(tty, process.pid)
+    group = os.getpgrp()
+    if os.tcgetpgrp(tty) == group:
+        _set_foreground(tty, process.pid)
     while True:
         _, status = os.waitpid(process.pid, os.WUNTRACED)
         if not os.WIFSTOPPED(status):
             process.returncode = os.waitstatus_to_exitcode(status)
             return process.returncode
-        # A child that reached the TTY before the handoff stopped on SIGTTIN/SIGTTOU.
-        # For a deliberate suspension, let the user's shell suspend/resume agekit too.
-        if os.WSTOPSIG(status) not in {signal.SIGTTIN, signal.SIGTTOU}:
-            _set_foreground(tty, os.getpgrp())
+        if os.WSTOPSIG(status) in {signal.SIGTTIN, signal.SIGTTOU}:
+            if os.tcgetpgrp(tty) != process.pid:
+                # If we're still in the background, the kernel stops our job on
+                # SIGTTOU here until the shell foregrounds it; then the ioctl can complete.
+                _set_foreground(tty, process.pid)
+        else:
+            _return_terminal(tty, process.pid)
             os.kill(os.getpid(), signal.SIGTSTP)
-            _set_foreground(tty, process.pid)
+            if os.tcgetpgrp(tty) == group:
+                _set_foreground(tty, process.pid)
         _signal_group(process.pid, signal.SIGCONT)
 
 
@@ -92,6 +102,18 @@ def _stop_child(process: "subprocess.Popen[bytes]", signum: int) -> None:
     process.wait()
 
 
+def _finish_child(
+    process: "subprocess.Popen[bytes]", tty: int | None, cancelled: int | None
+) -> None:
+    try:
+        if cancelled is not None or process.returncode is None:
+            _stop_child(process, cancelled or signal.SIGTERM)
+    finally:
+        if tty is not None:
+            with suppress(OSError):
+                _return_terminal(tty, process.pid)
+
+
 def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = None) -> int:
     """Supervise a command in its own process group without detaching its terminal."""
     process: subprocess.Popen[bytes] | None = None
@@ -104,7 +126,7 @@ def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = Non
             if process is not None:
                 raise SystemExit(128 + signum)
 
-    with _foreground_tty() as tty:
+    with _controlling_tty() as tty:
         handlers = {signal.SIGINT: signal.signal(signal.SIGINT, _ignore_interrupt)}
         try:
             for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -116,8 +138,8 @@ def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = Non
         finally:
             child, process = process, None  # Do not interrupt shutdown on repeated signals.
             try:
-                if child is not None and (cancelled is not None or child.returncode is None):
-                    _stop_child(child, cancelled or signal.SIGTERM)
+                if child is not None:
+                    _finish_child(child, tty, cancelled)
             finally:
                 for sig, handler in handlers.items():
                     signal.signal(sig, handler)
