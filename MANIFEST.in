@@ -1,4 +1,5 @@
 include AGENTS.md uv.lock
 include docs/design.md
+include assets/logo.svg
 include scripts/agekit
 recursive-include tests *.py

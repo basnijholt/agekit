@@ -1,6 +1,12 @@
-# agekit
+<p align="center">
+  <img src="assets/logo.svg" width="128" height="128" alt="agekit logo">
+</p>
 
-**Unlock once. Edit, rotate, or review a whole agenix repository.**
+<h1 align="center">agekit</h1>
+
+<p align="center">
+  <b>Unlock once. Edit, rotate, or review a whole agenix repository.</b>
+</p>
 
 agekit manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3 and Git as external tools. Nix is only needed for Nix rules. The 1Password CLI is optional.
 
