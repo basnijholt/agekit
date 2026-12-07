@@ -1,0 +1,81 @@
+# agekit
+
+**Unlock once. Edit, rotate, or review a whole agenix repository.**
+
+agekit manages `secrets.nix` / `agenix-rules.nix` and the `.age` files they describe. It supports age's hybrid **ML-KEM-768 + X25519** recipients (`age1pq1…`). It uses Python 3.11+ and the standard library, with `age` ≥ 1.3, Nix, and Git as external tools. The 1Password CLI is optional.
+
+## 30-second start
+
+From a trusted Git checkout, run the installed `agekit` command, or use `scripts/agekit` from a local agekit checkout (requires `uv`). To install locally: `uv tool install /path/to/agekit`.
+
+```sh
+agekit init --no-op           # Pick and confirm a passphrase; register the public recipient in your rules.
+agekit doctor                 # Check tools, rules, recipients, and Git settings.
+agekit edit app/token app/config
+agekit check                  # Authenticate all existing rule files with one unlock.
+```
+
+For a new repo, start with a `secrets.nix` like this after `init`:
+
+```nix
+{
+  "secrets/app/token.age".publicKeys = [ (builtins.readFile ./recipients/personal.txt) ];
+  "secrets/app/config.age".publicKeys = [ (builtins.readFile ./recipients/personal.txt) ];
+}
+```
+
+```mermaid
+flowchart LR
+    K[Personal PQ identity] --> P[Public recipient]
+    K --> B[Passphrase-encrypted backup]
+    K --> O[Optional 1Password document]
+    B --> S[Temporary verified session]
+    O --> S
+    P --> R[agenix rules]
+    R --> C[Ciphertexts]
+    S --> C
+```
+
+## Commands
+
+| Command | Unlocks | Use it to |
+|---|---:|---|
+| `init [EXISTING_KEY]` | 0 | Generate or import a PQ key; create the backup with two passphrase prompts. Add `--no-op` to skip 1Password. |
+| `set NAME --stdin` | 0 | Encrypt bytes using only public keys. Also supports files and batches. |
+| `edit NAME [NAME ...]` | 1 | Edit files with `$VISUAL` / `$EDITOR`. `--no-diff` suppresses the final decrypted diff. |
+| `rekey [NAME ...]` | 1 | Rotate existing ciphertexts to their current rules. `--stale-only` limits writes to detected drift. |
+| `decrypt NAME --stdout` or `decrypt NAME -o FILE` | 1 | Explicitly release plaintext. The output file is owner-only. |
+| `diff [GIT_ARGS...]` / `git [GIT_ARGS...]` | 1 | Inspect decrypted Git changes or history. No textconv cache. |
+| `status` / `list` | 0 | Inspect public shape and optional lockfile drift. |
+| `check` / `verify` | 1 | Inspect and authenticate all existing rule files without printing plaintext. |
+| `doctor` | 0 | Diagnose dependencies, Git config, recipients, rules, and backups. |
+| `exec -- CMD [ARGS...]` / `shell` | 1 | Reuse an unlocked identity in a command tree or an interactive shell. |
+
+Use `agekit COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rules use paths relative to their Nix file.
+
+### Automation
+
+```sh
+agekit --no-input set app/token --from-file /path/to/input --json
+agekit --no-input set --entry app/token=/path/to/input --entry app/config=/path/to/config
+agekit --no-input set --batch-json - --json < batch.json
+agekit check --no-input --identity /path/to/test.key --json
+```
+
+`--batch-json -` accepts `[ {"name": "app/token", "text": "..."} ]` on stdin. Use `--stdin` or `--from-file` for raw bytes. Never put plaintext directly in command arguments. `--no-input` disables 1Password and passphrase prompts; a verified plaintext identity is required for reads. `set` never needs one. Batch validation and encryption finish before any ciphertext is replaced.
+
+Structured commands emit one versioned JSON envelope on stdout. Exit codes: **0** success, **1** runtime, **2** usage/config, **3** check failure, **4** authentication, **5** missing dependency, **130** interrupted. `exec` and `shell` return the child status or **125** if setup fails. Streaming commands (`decrypt`, `diff`, `git`, `exec`, `shell`) do not support JSON.
+
+### Discovery and drift
+
+A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<name>.txt` pair requires no config. Otherwise, configure `recipient` and `locked_key` in `.agekit.toml`. Explicit identity wins over 1Password, which wins over the passphrase backup. `--repo` starts discovery from a directory other than cwd. See [configuration and trust boundaries](docs/design.md#configuration).
+
+- **`shape_ok`** means stanza count, type, and armor match. Native age recipients are anonymous in the header.
+- **`ok`** adds a matching ciphertext digest and recipient fingerprints recorded at write time. Opt in with `--write-lock` or `lockfile = true`; an existing `agekit.lock.json` stays active. No plaintext hashes are recorded.
+- **`check`** also authenticates every existing rule file with the session key. It cannot prove that every other listed recipient can decrypt.
+
+### Security boundaries
+
+Commit public recipients, rules, ciphertexts, and the optional lockfile. **Never commit plaintext keys or secrets.** Temporary keys and editor files are private and cleaned up on normal exit and catchable interruptions. This is not secure erasure. Trust the checkout (including Nix and Git config), the editor and tools, and any child process you start. Decrypted output can be recorded by a terminal, pager, or caller; use it intentionally.
+
+For multiple commands use `agekit exec -- …` or `agekit shell`. An authenticated 1Password CLI can also avoid passphrase prompts across invocations. There is no persistent unlocked-key cache.

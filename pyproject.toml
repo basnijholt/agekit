@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agekit"
+version = "0.1.0"
+description = "Unlock-once post-quantum agenix CLI for humans and agents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+agekit = "agekit.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3", "pytest-cov>=6.0", "ruff>=0.11", "mypy>=1.15", "privata>=0.10"]
+
+[tool.setuptools.package-data]
+agekit = ["py.typed"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", "D203", "D213", # formatter/docstring compatibility
+    "CPY001", # repository-wide LICENSE
+    "EM101", "EM102", "TRY003", "TRY004", "TRY301", # sanitized validation boundaries
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/agekit/output.py" = ["T201"]
+"src/agekit/header.py" = ["PLR2004"]
+"src/agekit/recipients.py" = ["PLR2004"]
+"tests/*.py" = ["D", "S101", "PLR2004"]
+
+[tool.mypy]
+strict = true
+python_version = "3.11"
+
+[tool.pytest.ini_options]
+addopts = "--cov=agekit --cov-report=term-missing"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+patch = ["subprocess"]

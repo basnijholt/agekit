@@ -1,0 +1,295 @@
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+
+from tests.support import LAUNCHER, Repo, envelope, terminal
+
+
+@pytest.fixture
+def revision_history(repo: Repo) -> Repo:
+    repo.backup()
+    _, foreign = repo.generate("foreign")
+    name = "secrets/a.age"
+    repo.rules({name: [repo.public]})
+    (repo.root / ".gitignore").write_text("keys/\n")
+    for msg, contents, key in (
+        ("foreign", b"hidden from this identity\n", foreign),
+        ("readable", b"previous cleartext\n", repo.public),
+        ("current", b"current cleartext\n", repo.public),
+    ):
+        repo.encrypt(name, contents, key)
+        repo.run("git", "add", ".")
+        repo.run("git", "commit", "-qm", msg)
+    repo.encrypt(name, b"working cleartext\n")
+    return repo
+
+
+def test_diff_log_and_launcher_use_one_prompt_and_never_write_notes(revision_history: Repo) -> None:
+    repo = revision_history
+    assert repo.run("git", "config", "--bool", "diff.age.cachetextconv").stdout == b"true\n"
+    opaque = repo.run("git", "diff").stdout
+    assert b"working cleartext" not in opaque
+    assert b"current cleartext" not in opaque
+    diff = repo.tty("diff", "--no-op", "--", "secrets/a.age")
+    assert (diff.code, diff.prompts) == (0, 1), diff.output
+    assert b"+working cleartext" in diff.output
+    assert b"-current cleartext" in diff.output
+    log = repo.tty("git", "log", "-p", "--", "secrets/a.age")
+    assert (log.code, log.prompts) == (0, 1), log.output
+    assert b"+current cleartext" in log.output
+    assert b"+previous cleartext" in log.output
+    assert b"(not decryptable with current identity)" in log.output
+    assert b"hidden from this identity" not in log.output
+    assert b"age: error:" not in log.output
+    script = terminal([str(LAUNCHER), "--repo", str(repo.root), "diff"], repo.sandbox, repo.paths)
+    assert (script.code, script.prompts) == (0, 1), script.output
+    assert b"+working cleartext" in script.output
+    assert repo.run("git", "notes", "list").stdout == b""
+    assert repo.run("git", "for-each-ref", "refs/notes/").stdout == b""
+    assert not list(repo.runtime.iterdir())
+
+
+def test_git_rejects_cache_override_and_suppresses_color_when_piped(revision_history: Repo) -> None:
+    repo = revision_history
+    opts = ("--identity", str(repo.key))
+    for flag in ("-c", "--config-env"):
+        blocked = repo.cli(*opts, "git", flag, "Diff.age.CacheTextConv=true", "diff")
+        assert blocked.returncode == 2
+        assert b"working cleartext" not in blocked.stdout
+    assert repo.run("git", "for-each-ref", "refs/notes/").stdout == b""
+    repo.run("git", "config", "color.diff", "always")
+    neutral = repo.cli("diff", *opts, "--", "secrets/a.age")
+    assert neutral.returncode == 0
+    assert b"+working cleartext" in neutral.stdout
+    assert b"\x1b[" not in neutral.stdout
+    repo.paths["NO_COLOR"] = "1"
+    result = repo.tty("diff", *opts, "--color=always")
+    assert (result.code, result.prompts) == (0, 0)
+    assert b"\x1b[" not in result.output
+
+
+def test_interactive_edit_shows_diff_with_same_unlock(revision_history: Repo) -> None:
+    repo = revision_history
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            "editor",
+            """import sys
+from pathlib import Path
+Path(sys.argv[-1]).write_bytes(b'editor cleartext\\n')""",
+        )
+    )
+    result = repo.tty("edit", "a", "--no-op")
+    assert (result.code, result.prompts) == (0, 1), result.output
+    assert b"-current cleartext" in result.output
+    assert b"+editor cleartext" in result.output
+    assert repo.run("git", "for-each-ref", "refs/notes/").stdout == b""
+    assert not list(repo.runtime.iterdir())
+
+
+def test_exec_shares_one_unlock_with_nested_diff_and_check(revision_history: Repo) -> None:
+    repo = revision_history
+    result = repo.tty(
+        "exec", "--", "sh", "-c", "agekit --no-input diff && agekit --no-input check --json"
+    )
+    assert (result.code, result.prompts) == (0, 1), result.output
+    assert b"+working cleartext" in result.output
+    assert b'"command": "check", "ok": true' in result.output
+    assert not list(repo.runtime.iterdir())
+    child = repo.cli("exec", "--identity", str(repo.key), "--", "sh", "-c", "exit 37")
+    assert child.returncode == 37
+    setup = repo.cli("exec", "--no-input", "--", "sh", "-c", "exit 37")
+    assert setup.returncode == 125
+    repo.paths["SHELL"] = str(
+        repo.script(
+            "shell-child",
+            """import os
+from pathlib import Path
+assert os.environ['AGEKIT_SESSION'] == '1'
+assert Path(os.environ['AGEKIT_IDENTITY']).is_file()
+raise SystemExit(38)""",
+        )
+    )
+    assert repo.cli("shell", "--identity", str(repo.key)).returncode == 38
+    assert repo.key.is_file()
+
+
+def test_wrong_passphrase_and_op_fingerprint_fail_without_changes(repo: Repo) -> None:
+    repo.backup()
+    name = "secrets/a.age"
+    path = repo.encrypt(name, b"untouched")
+    repo.rules({name: [repo.public]}, armor=True)
+    before = path.read_bytes()
+    wrong = repo.tty("rekey", "--json", "--write-lock", answer=b"wrong fixture answer\n")
+    assert (wrong.code, wrong.prompts) == (4, 1), wrong.output
+    assert b"passphrase_failed" in wrong.output
+    assert path.read_bytes() == before
+    assert not (repo.root / "agekit.lock.json").exists()
+    assert not list(repo.runtime.iterdir())
+    foreign, _ = repo.generate("foreign")
+    calls = repo.fake_op(foreign)
+    mismatch = repo.tty("rekey", "--json", "--write-lock")
+    assert (mismatch.code, mismatch.prompts) == (4, 0), mismatch.output
+    assert b"identity_mismatch" in mismatch.output
+    assert calls.read_text() == "get\n"
+    assert path.read_bytes() == before
+    assert not (repo.root / "agekit.lock.json").exists()
+    assert not list(repo.runtime.iterdir())
+
+
+def test_no_input_and_no_tty_fail_before_spawning_age_or_op(repo: Repo) -> None:
+    repo.backup()
+    name = "a.age"
+    repo.rules({name: [repo.public]})
+    repo.encrypt(name, b"test payload")
+    calls = repo.fake_op()
+    age_calls = repo.sandbox / "age-calls"
+    (repo.sandbox / "bin/age").unlink()
+    repo.script("age", f"from pathlib import Path\nPath({str(age_calls)!r}).touch()")
+    start = time.monotonic()
+    envelope(repo.cli("--no-input", "check", "--json"), "check", 4)
+    assert not calls.exists()
+    assert not age_calls.exists()
+    envelope(repo.cli("check", "--no-op", "--json"), "check", 4)
+    assert not calls.exists()
+    assert not age_calls.exists()
+    locked = repo.root / "keys/fixture-pq.key.age"
+    envelope(repo.cli("check", "--identity", str(locked), "--no-input", "--json"), "check", 4)
+    assert not calls.exists()
+    assert not age_calls.exists()
+    assert time.monotonic() - start < 5
+    assert repo.cli("edit", "a").returncode == 4
+    assert not list(repo.runtime.iterdir())
+
+
+def test_op_timeout_kills_entire_group_and_falls_back(repo: Repo) -> None:
+    repo.backup()
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"payload")
+    launched = repo.sandbox / "op-child-launched"
+    leaked = repo.sandbox / "op-child-leaked"
+    repo.script(
+        "op-child",
+        f"""import time
+from pathlib import Path
+Path({str(launched)!r}).touch()
+time.sleep(2)
+Path({str(leaked)!r}).touch()""",
+    )
+    repo.script(
+        "op",
+        f"""import subprocess
+import time
+subprocess.Popen([{str(repo.sandbox / "bin/op-child")!r}])
+time.sleep(20)""",
+    )
+    start = time.monotonic()
+    result = repo.tty("check", "--op-timeout", "0.75")
+    assert (result.code, result.prompts) == (0, 1), result.output
+    assert time.monotonic() - start < 6
+    assert launched.exists()
+    time.sleep(max(0, start + 2.5 - time.monotonic()))
+    assert not leaked.exists()
+    assert not list(repo.runtime.iterdir())
+
+
+def test_decrypt_requires_an_explicit_destination_and_preserves_identity(repo: Repo) -> None:
+    name = "secrets/nested/a.age"
+    repo.rules({name: [repo.public]})
+    payload = b"fixture payload\x00\xff"
+    repo.encrypt(name, payload)
+    key = repo.key.read_bytes()
+    assert repo.cli("decrypt", "nested/a").returncode == 2
+    options = ("--identity", str(repo.key), "--no-input")
+    assert repo.cli("decrypt", "a", "--stdout", "--json", *options).returncode == 2
+    explicit = repo.cli(*options, "decrypt", "nested/a", "--stdout")
+    assert explicit.returncode == 0
+    assert explicit.stdout == payload
+    assert not explicit.stderr
+    output = repo.sandbox / "plaintext"
+    result = repo.cli("decrypt", "a", "-o", str(output), *options)
+    assert result.returncode == 0
+    assert not result.stdout
+    assert output.read_bytes() == payload
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert repo.cli("decrypt", "a", "-o", str(repo.key), *options).returncode == 2
+    assert repo.key.read_bytes() == key
+    assert not list(repo.runtime.iterdir())
+    repo.key.chmod(0o644)
+    assert repo.cli("decrypt", "a", "--stdout", *options).returncode == 4
+
+
+def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -> None:
+    repo.backup()
+    repo.fake_op()
+    stale = repo.runtime / "agekit-session-2147483647-stale"
+    stale.mkdir(mode=0o700)
+    (stale / "key").touch(mode=0o600)
+    previous = repo.runtime / f"agekit-session-{os.getpid()}-live"
+    previous.mkdir(mode=0o700)
+    repo.script(
+        "probe",
+        """import os
+import stat
+from pathlib import Path
+p = Path(os.environ['AGEKIT_IDENTITY'])
+assert stat.S_IMODE(p.stat().st_mode) == 0o600
+assert stat.S_IMODE(p.parent.stat().st_mode) == 0o700
+assert p.parent.parent == Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+assert os.environ['AGEKIT_SESSION'] == '1'""",
+    )
+    assert repo.cli("exec", "--", "probe").returncode == 0
+    assert set(repo.runtime.iterdir()) == {previous}
+    previous.rmdir()
+    argv = [
+        "agekit",
+        "exec",
+        "--",
+        sys.executable,
+        "-c",
+        "import time; print('READY', flush=True); time.sleep(30)",
+    ]
+    interrupted = terminal(argv, repo.root, repo.paths, interrupt_at=b"READY")
+    assert (interrupted.code, interrupted.prompts) == (130, 0), interrupted.output
+    assert not list(repo.runtime.iterdir())
+    marker = repo.sandbox / "ready"
+    argv[-1] = (
+        f"import time; from pathlib import Path; Path({str(marker)!r}).touch(); time.sleep(30)"
+    )
+    with subprocess.Popen(  # noqa: S603
+        argv,
+        cwd=repo.root,
+        env=repo.paths,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 5
+            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert marker.exists()
+            assert len(list(repo.runtime.iterdir())) == 1
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(timeout=5) == 143
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+    assert not list(repo.runtime.iterdir())
+    assert repo.key.is_file()
+
+
+def test_textconv_never_uses_ambient_identity_or_op(repo: Repo) -> None:
+    calls = repo.fake_op()
+    path = repo.encrypt("a.age", b"fixture payload")
+    repo.paths["AGEKIT_IDENTITY"] = str(repo.key)
+    fallback = b"(not decryptable with current identity)\n"
+    assert repo.cli("_textconv", str(path)).stdout == fallback
+    repo.paths["AGEKIT_TEXTCONV_KEY"] = str(repo.key)
+    assert repo.cli("_textconv", str(path)).stdout == b"fixture payload"
+    assert not calls.exists()

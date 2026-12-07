@@ -1,0 +1,256 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.support import Repo, envelope
+
+_CANARY = b"synthetic-private-content\x00\xff\n"
+
+
+def _decrypt(repo: Repo, name: str, key: Path | None = None) -> bytes:
+    return repo.run("age", "-d", "-i", str(key or repo.key), name).stdout
+
+
+def test_init_two_prompts_and_import_preserves_identity(repo: Repo) -> None:
+    original = repo.key.read_bytes()
+    repo.backup()
+    assert repo.key.read_bytes() == original
+    assert (repo.root / "recipients/fixture.txt").read_text() == repo.public + "\n"
+    backup = repo.root / "keys/fixture-pq.key.age"
+    assert backup.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----\n")
+    assert (repo.root / ".gitattributes").read_text() == "*.age diff=age\nkeys/*.age -diff\n"
+    repo.rules({"secrets/a.age": [repo.public]})
+    repo.encrypt("secrets/a.age", b"round trip")
+    result = repo.tty("decrypt", "a", "--stdout")
+    assert (result.code, result.prompts) == (0, 1)
+    assert b"round trip" in result.output
+    assert repo.cli("init", "--name", "fixture", "--dry-run").returncode == 2
+    result = repo.tty("init", "--name", "other", "--no-op")
+    assert (result.code, result.prompts) == (0, 2), result.output
+    assert (repo.root / "recipients/other.txt").read_text().startswith("age1pq1")
+    assert list(repo.runtime.iterdir()) == []
+
+
+def test_init_op_create_uses_configured_document_and_keeps_key(repo: Repo) -> None:
+    (repo.root / ".agekit.toml").write_text('op_document = "Fixture document"\n')
+    repo.script(
+        "op",
+        """import sys
+from pathlib import Path
+assert sys.argv[1:3] == ['document', 'create']
+assert Path(sys.argv[3]).is_file()
+assert sys.argv[4:] == ['--title', 'Fixture document', '--file-name', 'fixture-pq.key']
+print('synthetic op output must remain private')""",
+    )
+    existing = repo.key.read_bytes()
+    result = repo.tty("init", str(repo.key), "--name", "fixture", "--json")
+    assert (result.code, result.prompts) == (0, 2), result.output
+    assert b"synthetic op output" not in result.output
+    assert repo.key.read_bytes() == existing
+
+
+def test_set_all_input_modes_never_unlock_or_echo_plaintext(repo: Repo) -> None:
+    calls = repo.fake_op()
+    filenames = [f"secrets/{c}.age" for c in "abcd"]
+    repo.rules({name: [repo.public] for name in filenames}, armor=True)
+    source = repo.sandbox / "input"
+    source.write_bytes(_CANARY)
+    tty = repo.tty("set", "b", "--from-file", str(source), "--json")
+    assert (tty.code, tty.prompts) == (0, 0), tty.output
+    assert _CANARY not in tty.output
+    assert not (repo.root / "agekit.lock.json").exists()
+    invoked = [
+        (("--no-input", "set", "a", "--stdin"), _CANARY),
+        (("set", "--entry", f"b={source}", "--entry", f"c={source}", "--write-lock"), None),
+        (("set", "--batch-json", "-"), b'[{"name":"d","text":"fixture canary"}]'),
+    ]
+    for args, data in invoked:
+        result = repo.cli(*args, "--json", data=data)
+        envelope(result, "set", 0)
+        assert b"canary" not in result.stdout + result.stderr
+        assert b"synthetic-private-content" not in result.stdout + result.stderr
+    assert not calls.exists()
+    assert [_decrypt(repo, name) for name in filenames] == [_CANARY] * 3 + [b"fixture canary"]
+    lock_bytes = (repo.root / "agekit.lock.json").read_bytes()
+    assert b"canary" not in lock_bytes
+    assert b"synthetic-private-content" not in lock_bytes
+    lock = json.loads(lock_bytes)
+    assert lock.keys() == {"version", "files"}
+    assert lock["version"] == 1
+    entry = lock["files"][filenames[1]]
+    assert entry == {
+        "ciphertext_sha256": hashlib.sha256((repo.root / filenames[1]).read_bytes()).hexdigest(),
+        "armor": True,
+        "recipients": [hashlib.sha256(repo.public.encode()).hexdigest()[:16]],
+    }
+
+
+def test_batch_preflight_and_empty_recipient_opt_in(repo: Repo) -> None:
+    valid, empty = "secrets/a.age", "secrets/b.age"
+    path = repo.encrypt(valid, b"old bytes")
+    before = path.read_bytes()
+    recipients = repo.root / "recipients"
+    recipients.mkdir()
+    (recipients / "m5.txt").touch()
+    (repo.root / "secrets.nix").write_text(
+        f'{{ "{valid}".publicKeys = [ "{repo.public}" ]; '
+        f'"{empty}".publicKeys = [ "{repo.public}" (builtins.readFile ./recipients/m5.txt) ]; }}'
+    )
+    payload = b'[{"name":"a","text":"new a"},{"name":"b","text":"new b"}]'
+    envelope(repo.cli("set", "--batch-json", "-", "--json", data=payload), "set", 3)
+    assert path.read_bytes() == before
+    assert not (repo.root / empty).exists()
+    envelope(
+        repo.cli("set", "--batch-json", "-", "--skip-empty-recipients", "--json", data=payload),
+        "set",
+        0,
+    )
+    assert _decrypt(repo, valid) == b"new a"
+    assert _decrypt(repo, empty) == b"new b"
+    repo.rules({empty: [""]})
+    assert repo.cli("set", "b", "--stdin", "--skip-empty-recipients", data=b"no").returncode == 3
+
+
+@pytest.mark.parametrize(
+    "problem", ["malformed", "checksum", "newline", "duplicate", "mix", "not_list"]
+)
+def test_invalid_recipients_block_writes_even_with_skip(repo: Repo, problem: str) -> None:
+    name = "secrets/a.age"
+    if problem == "not_list":
+        (repo.root / "secrets.nix").write_text(f'{{ "{name}" = {{ }}; }}')
+    else:
+        _, classic = repo.generate("classic", pq=False)
+        bad = {
+            "malformed": "age1pq1invalid",
+            "checksum": repo.public[:-1] + ("q" if repo.public[-1] != "q" else "p"),
+            "newline": repo.public[:50] + "\n" + repo.public[50:],
+            "duplicate": f"  {repo.public.upper()}  ",
+            "mix": classic,
+        }
+        repo.rules({name: [repo.public, bad[problem]]})
+    assert (
+        repo.cli("set", "a", "--skip-empty-recipients", "--stdin", data=b"not written").returncode
+        == 3
+    )
+    assert not (repo.root / name).exists()
+
+
+def test_multi_edit_one_prompt_and_op_edit_zero_prompts(repo: Repo) -> None:
+    repo.backup()
+    files = {f"secrets/{c}.age": [repo.public] for c in "abc"}
+    repo.rules(files)
+    for name in files:
+        repo.encrypt(name, b"original")
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            "vim",
+            """import stat
+import sys
+from pathlib import Path
+assert sys.argv[1:-1] == [
+    '-n', '-i', 'NONE', '--cmd', 'set nobackup nowritebackup noundofile noswapfile',
+]
+p = Path(sys.argv[-1])
+assert stat.S_IMODE(p.stat().st_mode) == 0o600 and stat.S_IMODE(p.parent.stat().st_mode) == 0o700
+p.write_bytes(p.read_bytes() + b' edited')""",
+        )
+    )
+    result = repo.tty("edit", "a", "b", "c", "--no-op", "--no-diff")
+    assert (result.code, result.prompts) == (0, 1), result.output
+    assert [_decrypt(repo, name) for name in files] == [b"original edited"] * 3
+    calls = repo.fake_op()
+    result = repo.tty("edit", "a", "b", "c", "--json")
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert calls.read_text() == "get\n"
+    assert b"original" not in result.output
+    assert [_decrypt(repo, name) for name in files] == [b"original edited edited"] * 3
+    assert not list(repo.runtime.iterdir())
+
+
+def test_edits_skip_unchanged_aborted_and_removed_files(repo: Repo) -> None:
+    files = {f"secrets/{c}.age": [repo.public] for c in "abc"}
+    repo.rules(files)
+    for name in files:
+        repo.encrypt(name, b"original")
+    before = {name: (repo.root / name).read_bytes() for name in files}
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            "editor",
+            """import sys
+from pathlib import Path
+p = Path(sys.argv[-1])
+if p.name == 'b':
+    p.write_bytes(b'aborted')
+    raise SystemExit(6)
+if p.name == 'c':
+    p.unlink()""",
+        )
+    )
+    result = repo.tty("edit", "a", "b", "c", "--identity", str(repo.key), "--json")
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert [w["code"] for w in json.loads(result.output)["warnings"]] == ["editor_aborted"] * 2
+    assert before == {name: (repo.root / name).read_bytes() for name in files}
+
+
+def test_rekey_six_files_one_prompt_and_recipient_rotation(repo: Repo) -> None:
+    repo.backup()
+    removed_key, removed = repo.generate("removed")
+    hosts = [repo.generate(f"host-{i}") for i in range(2)]
+    names = [f"secrets/{i}.age" for i in range(6)]
+    for name in names:
+        repo.encrypt(name, _CANARY, repo.public, removed)
+    repo.rules(
+        {name: [repo.public, *(public for _, public in hosts)] for name in [*names, "missing.age"]},
+        armor=True,
+    )
+    result = repo.tty("rekey", "--all", "--json", "--write-lock")
+    assert (result.code, result.prompts) == (0, 1), result.output
+    assert json.loads(b"{" + result.output.split(b"{", 1)[1])["data"]["missing"] == ["missing.age"]
+    for name in names:
+        for key, _ in hosts:
+            assert _decrypt(repo, name, key) == _CANARY
+        after = repo.run("age", "-d", "-i", str(removed_key), name, check=False)
+        assert after.returncode != 0
+        assert not after.stdout
+    assert not list(repo.runtime.iterdir())
+
+
+def test_rekey_decrypts_every_target_before_any_write(repo: Repo) -> None:
+    _, foreign = repo.generate("foreign")
+    files = ["secrets/a.age", "secrets/b.age"]
+    before = [repo.encrypt(files[0], _CANARY), repo.encrypt(files[1], _CANARY, foreign)]
+    snapshots = [path.read_bytes() for path in before]
+    repo.rules({name: [repo.public] for name in files})
+    result = repo.cli("rekey", "--identity", str(repo.key), "--write-lock", "--json")
+    envelope(result, "rekey", 3)
+    assert snapshots == [path.read_bytes() for path in before]
+    assert not (repo.root / "agekit.lock.json").exists()
+    assert not list(repo.runtime.iterdir())
+    assert repo.key.is_file()
+
+
+def test_dry_run_never_modifies_files_or_unlocks(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public], "secrets/b.age": [repo.public]})
+    repo.encrypt("a.age", _CANARY)
+    calls = repo.fake_op()
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in repo.root.rglob("*")}
+
+    before = snapshot()
+    for args, data in (
+        (("init",), None),
+        (("edit", "b"), None),
+        (("rekey",), None),
+        (("set", "b", "--stdin"), _CANARY),
+    ):
+        envelope(
+            repo.cli(*args, "--no-input", "--dry-run", "--write-lock", "--json", data=data),
+            args[0],
+            0,
+        )
+        assert snapshot() == before
+    assert not calls.exists()
+    assert not list(repo.runtime.iterdir())

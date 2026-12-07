@@ -1,0 +1,61 @@
+"""Private file creation and staged atomic replacement."""
+
+import os
+import stat
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .errors import AgekitError, ExitCode
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from typing import BinaryIO
+
+
+@contextmanager
+def private_file(path: Path) -> "Iterator[BinaryIO]":
+    """Create a new owner-only file without opening existing paths or symlinks."""
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb"
+    ) as stream:
+        yield stream
+
+
+def read_regular(path: Path) -> bytes:
+    """Read a regular file without following a final symlink or blocking on a FIFO."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError
+        return stream.read()
+
+
+def require_regular_target(path: Path) -> None:
+    """Reject non-regular targets (including dangling symlinks)."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise AgekitError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
+
+
+def replace_files(files: "Mapping[Path, bytes]") -> None:
+    """Stage all outputs in their destination directories, then replace per file."""
+    staged: dict[Path, Path] = {}
+    for path in files:
+        require_regular_target(path)
+    try:
+        for path, data in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, prefix=".agekit-", delete=False
+            ) as stream:
+                staged[path] = Path(stream.name)
+                stream.write(data)
+        for path, temp in staged.items():
+            temp.replace(path)
+    finally:
+        for temp in staged.values():
+            temp.unlink(missing_ok=True)

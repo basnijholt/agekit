@@ -1,0 +1,223 @@
+# Working on or with agekit
+
+agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix repositories. Let Nix evaluate rules and let age handle cryptography. Unlock once per command; only commands that need an identity may unlock. Keep changes local unless the maintainer separately authorizes publication.
+
+**Non-goals:** implementing age cryptography, persistent unlock caching, multi-file filesystem transactions, sandboxing arbitrary Nix/Git/editor/child code, proving every anonymous recipient can decrypt, and secure erasure.
+
+## Hard safety rules
+
+- Use `set --stdin`, `--from-file`, `--entry`, or `--batch-json -` for unattended writes. Do not place plaintext in argv, JSON results, warnings, logs, patches, or fixtures derived from real secrets.
+- Use `--no-input` in agents. For a read, provide an authorized owner-only `--identity`; do not discover or read anyone's real keys, key backups, or 1Password contents as part of testing.
+- Only `decrypt --stdout`, `decrypt -o FILE`, explicit decrypted Git commands, interactive `edit`, and a trusted child process are intended plaintext sinks. Do not send their output to chat, a log collector, or an artifact.
+- Never enable `diff.age.cachetextconv`, persist a textconv configuration, or create Git notes containing plaintext. Do not add plaintext hashes to manifests.
+- Treat Nix rules, Git configuration, tools in `PATH`, editors, and commands run via `exec`/`shell` as trusted code. Do not run agekit against an untrusted checkout.
+- Verify with disposable repos and keys on Linux and macOS. Never edit secret infrastructure or push from implementation or tests.
+
+## Invariants enforced by tests
+
+| Invariant | Pytest function |
+|---|---|
+| Init prompts exactly twice; import preserves the original and makes a matching PQ recipient and armored backup. | [`test_init_two_prompts_and_import_preserves_identity`](tests/test_writes.py#L16) |
+| Optional 1Password creation uses the configured document, hides tool output, and retains the imported key. | [`test_init_op_create_uses_configured_document_and_keeps_key`](tests/test_writes.py#L36) |
+| All `set` input modes use zero unlocks; plaintext never enters output or the ciphertext-only manifest. | [`test_set_all_input_modes_never_unlock_or_echo_plaintext`](tests/test_writes.py#L54) |
+| A bad late target aborts the whole batch; explicitly skipped blanks cannot leave an empty recipient set. | [`test_batch_preflight_and_empty_recipient_opt_in`](tests/test_writes.py#L90) |
+| Malformed, newline-containing, duplicate, and mixed PQ/classic keys block affected writes. | [`test_invalid_recipients_block_writes_even_with_skip`](tests/test_writes.py#L119) |
+| Multi-file edit unlocks once; 1Password is called once with no prompts; editor plaintext is private. | [`test_multi_edit_one_prompt_and_op_edit_zero_prompts`](tests/test_writes.py#L140) |
+| Unchanged, aborted, and removed editor files do not modify ciphertext. | [`test_edits_skip_unchanged_aborted_and_removed_files`](tests/test_writes.py#L172) |
+| Interactive edit reuses the same unlock for its final diff and does not create plaintext notes. | [`test_interactive_edit_shows_diff_with_same_unlock`](tests/test_sessions.py#L76) |
+| Six-file rekey prompts once, skips missing targets, and rotates access to exactly the new fixture hosts. | [`test_rekey_six_files_one_prompt_and_recipient_rotation`](tests/test_writes.py#L197) |
+| Rekey authenticates every selected file before changing any ciphertext or manifest. | [`test_rekey_decrypts_every_target_before_any_write`](tests/test_writes.py#L220) |
+| Dry run has no filesystem changes and does not unlock. | [`test_dry_run_never_modifies_files_or_unlocks`](tests/test_writes.py#L234) |
+| Diff and log each unlock once, hide age stderr on foreign revisions, work from the launcher, and leave no Git notes even with a globally enabled cache. | [`test_diff_log_and_launcher_use_one_prompt_and_never_write_notes`](tests/test_sessions.py#L32) |
+| Git passthrough cannot override the age driver cache setting and non-TTY/NO_COLOR diffs are unstyled. | [`test_git_rejects_cache_override_and_suppresses_color_when_piped`](tests/test_sessions.py#L57) |
+| The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L287) |
+| An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L94) |
+| Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L121) |
+| No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L144) |
+| A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L169) |
+| Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L200) |
+| Key and directory permissions are private; live PID dirs survive, stale ones are reaped, and success, SIGINT, and SIGTERM clean up. | [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py#L226) |
+| Public header shape agrees with real age-inspect, including classic and PQ armor and observable SSH tags. | [`test_public_header_agrees_with_real_age_inspect`](tests/test_checks.py#L21) |
+| Header-only status detects shape drift and ignores GREASE; it cannot prove integrity. | [`test_status_shape_mismatches_orphans_and_grease`](tests/test_checks.py#L44) |
+| The manifest is opt-in, detects same-count rotation, and distinguishes changed ciphertext from verified metadata. | [`test_lock_catches_same_count_rotation_and_ciphertext_drift`](tests/test_checks.py#L82) |
+| Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L111) |
+| Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L136) |
+| Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L169) |
+| Rules use documented discovery precedence and do not search above the Git root; the launcher uses caller cwd. | [`test_rules_discovery_precedence_and_launcher_outside_checkout`](tests/test_config.py#L16) |
+| Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |
+| Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |
+| Explicit CLI identity overrides ambient identity; configured recipients govern verification. | [`test_explicit_toml_personal_key_and_environment_identity`](tests/test_config.py#L100) |
+| --repo resolves targets against the selected rules, not the caller’s files. | [`test_repo_override_targets_rules_not_the_callers_files`](tests/test_config.py#L120) |
+
+## Architecture
+
+`arguments` and `cli` own argv and errors; `config` and `rules` own discovery and preflight. `operations` and `checks` compose the `age`, `session`, `gitdiff`, `header`, `manifest`, and `files` adapters. `output` owns structured reporting. See [detailed design](docs/design.md) for rationale and trust boundaries.
+
+```mermaid
+classDiagram
+    class RepoConfig {
+        +Path root
+        +Path rules
+        +Path identity
+        +bool no_input
+    }
+    class Rule {
+        +Path path
+        +Recipient[] recipients
+        +bool armor
+    }
+    class KeySession {
+        +identity Path
+    }
+    class AgeHeader {
+        +str[] stanza_types
+        +tuple[] ssh_tags
+        +bool armor
+    }
+    class CheckFinding {
+        +str code
+        +str message
+        +str file
+    }
+    class ExitCode {
+        <<enumeration>>
+        SUCCESS
+        RUNTIME
+        USAGE
+        CHECK
+        AUTH
+        DEPENDENCY
+        INTERRUPTED
+    }
+    KeySession --> RepoConfig
+    KeySession --> Rule : verify identity
+    Rule ..> AgeHeader : compare shape
+    Rule ..> CheckFinding : report drift
+    AgekitError --> ExitCode
+```
+
+### Unlock
+
+```mermaid
+sequenceDiagram
+    participant C as Command
+    participant S as KeySession
+    participant O as op
+    participant A as age
+    C->>S: Request identity
+    alt Explicit identity
+        S->>S: Validate owner-only file or unlock once via TTY
+    else op allowed
+        S->>O: Get document with timeout
+        opt No key returned
+            S->>A: Verify TTY then unlock backup once
+        end
+    else Passphrase
+        S->>A: Verify TTY then unlock backup once
+    end
+    S->>A: Derive and verify public recipient
+    S-->>C: Use same verified path until exit
+    C->>S: Discard only owned temporary key
+```
+
+### Edit
+
+```mermaid
+sequenceDiagram
+    participant C as edit
+    participant S as KeySession
+    participant A as age
+    participant E as Editor
+    C->>C: Evaluate once; preflight targets
+    C->>S: Verify identity once
+    loop Each file
+        C->>A: Decrypt if present
+        C->>E: Edit private temporary file
+    end
+    C->>A: Encrypt changed files
+    C->>C: Replace ciphertexts; optional same-session diff
+    C->>S: Cleanup
+```
+
+### Rekey
+
+```mermaid
+sequenceDiagram
+    participant C as rekey
+    participant S as KeySession
+    participant A as age
+    C->>C: Evaluate once; preflight recipients
+    C->>S: Verify identity once
+    loop Every selected existing file
+        C->>A: Decrypt to memory
+    end
+    alt All succeeded
+        C->>A: Encrypt with rule recipients and armor
+        C->>C: Stage all writes, then replace per file
+    else Any failed
+        C->>C: Abort without writes
+    end
+    C->>S: Cleanup
+```
+
+### Diff
+
+```mermaid
+sequenceDiagram
+    participant C as diff / git
+    participant S as KeySession
+    participant G as Git
+    participant T as _textconv
+    C->>S: Verify identity once
+    C->>G: Override driver and disable cachetextconv
+    loop Each revision
+        G->>T: Ciphertext path and dedicated key variable
+        T-->>G: Plaintext or fixed fallback
+    end
+    G-->>C: Child status
+    C->>S: Cleanup
+```
+
+## JSON and exit codes
+
+For structured commands, stdout is one object:
+
+```json
+{
+  "schema_version": 1,
+  "command": "status",
+  "ok": true,
+  "data": {"files": [], "lockfile_active": false},
+  "warnings": [],
+  "error": null
+}
+```
+
+`data` is command-specific. Each warning is `{ "code": string, "message": string, "file": string | null }`. On failure, `ok` is `false`, and `error` is `{ "code": string, "message": string, "hint": string | null }`. `check` can return file findings even if unlocking fails. Use stable fields and codes, not diagnostic text. `list` and `verify` report canonical names `status` and `check`. The envelope is enforced by `envelope()` in `tests/support.py` across all structured commands.
+
+| Exit | Meaning |
+|---:|---|
+| 0 | Success |
+| 1 | Runtime or I/O error |
+| 2 | Bad arguments or configuration |
+| 3 | Check, drift, or verification failure |
+| 4 | Authentication or unlock failure |
+| 5 | Missing or incompatible required external tool |
+| 130 | Interrupted |
+
+`exec`/`shell` propagate child exit status (including `128 + signal`), or return `125` on setup failure. `decrypt`, `diff`, `git`, `exec`, and `shell` reject `--json`.
+
+## Verify changes
+
+Use age ≥ 1.3 (including `age-inspect`), Nix, Git, `ssh-keygen`, and `uv`. On Linux, `nix shell nixpkgs#age` provides the age tools; on macOS, verify on a machine on AC power. Tests isolate `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, Git configuration, and `PATH`. The stdlib PTY harness drives the real passphrase UI on both platforms. It never consults real keys or runs real 1Password.
+
+```sh
+unset VIRTUAL_ENV
+uv sync --group dev
+uv run pytest -vv --cov=agekit --cov-report=term-missing
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy src tests
+uv run privata --methods .
+uv build
+```

@@ -1,0 +1,275 @@
+"""Compose the smaller adapters into agenix read, write, and session commands."""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import age
+from .checks import inspect_file
+from .children import run_child, run_editor
+from .config import safe_path
+from .errors import AgekitError, ExitCode
+from .files import private_file, read_regular, replace_files, require_regular_target
+from .gitdiff import require_git, run_git
+from .input import read_sources
+from .manifest import load_manifest
+from .output import CheckFinding, Result
+from .rules import evaluate_rules, select_rules
+from .session import KeySession
+
+if TYPE_CHECKING:
+    from argparse import Namespace
+
+    from .config import RepoConfig
+    from .manifest import Manifest
+    from .rules import Rule
+
+
+def _preflight(rules: "list[Rule]", config: "RepoConfig") -> None:
+    for rule in rules:
+        rule.validate_write(skip_empty=config.skip_empty_recipients)
+        if rule.path in {config.identity, config.locked_key, config.recipient}:
+            raise AgekitError(
+                "unsafe_target",
+                "Cannot overwrite a configured identity or recipient.",
+                ExitCode.USAGE,
+            )
+        require_regular_target(rule.path)
+
+
+def _write(items: "list[tuple[Rule, bytes]]", lock: "Manifest") -> None:
+    if not items:
+        return
+    ciphertexts = [
+        (rule, age.encrypt_bytes(data, tuple(r.text for r in rule.recipients), armor=rule.armor))
+        for rule, data in items
+    ]
+    updates = {rule.path: data for rule, data in ciphertexts}
+    if lock.active:
+        updates[lock.path] = lock.updated(ciphertexts)
+    replace_files(updates)
+
+
+def _report(rules: "list[Rule]", *, dry_run: bool) -> Result:
+    names = [rule.name for rule in rules]
+    return Result(
+        {"files": names, "dry_run": dry_run},
+        lines=tuple(f"{'Would write' if dry_run else 'Wrote'} {name}" for name in names),
+    )
+
+
+def set_secrets(config: "RepoConfig", args: "Namespace") -> Result:
+    """Preflight every target and encrypt public-key-only inputs as one batch."""
+    sources = read_sources(args)
+    targets = select_rules(evaluate_rules(config), [source.name for source in sources])
+    _preflight(targets, config)
+    lock = load_manifest(config)
+    if not args.dry_run:
+        age.require_age()
+        _write([(rule, source.read()) for rule, source in zip(targets, sources, strict=True)], lock)
+    return _report(targets, dry_run=args.dry_run)
+
+
+def rekey(config: "RepoConfig", args: "Namespace") -> Result:
+    """Decrypt all targets successfully before encrypting or staging any update."""
+    rules = evaluate_rules(config)
+    selected = select_rules(rules, args.names) if args.names else list(rules.values())
+    missing = [rule.name for rule in selected if not rule.path.exists()]
+    targets = [rule for rule in selected if rule.path.exists()]
+    lock = load_manifest(config)
+    if args.stale_only:
+        targets = [rule for rule in targets if inspect_file(rule, lock).status == "stale"]
+    _preflight(targets, config)
+    if targets and not args.dry_run:
+        with KeySession(config, rules) as session:
+            key = session.identity
+            _write([(rule, age.decrypt_bytes(rule.path, key)) for rule in targets], lock)
+    report = _report(targets, dry_run=args.dry_run)
+    warnings = tuple(
+        CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing
+    )
+    return Result(report.data | {"missing": missing}, warnings, report.lines)
+
+
+def edit(config: "RepoConfig", args: "Namespace") -> Result:
+    """Edit private temporary copies, then atomically replace changed ciphertexts."""
+    if not args.dry_run and (config.no_input or not sys.stdin.isatty()):
+        raise AgekitError(
+            "interactive_edit",
+            "Edit requires an interactive terminal.",
+            ExitCode.AUTH,
+            "Use agekit set for automation.",
+        )
+    rules = evaluate_rules(config)
+    targets = select_rules(rules, args.names)
+    _preflight(targets, config)
+    lock = load_manifest(config)
+    if args.dry_run:
+        return _report(targets, dry_run=True)
+    show_diff = sys.stdout.isatty() and not (args.no_diff or args.json)
+    if show_diff:
+        require_git()
+    warnings = []
+    updates = []
+    with KeySession(config, rules) as session:
+        key = session.identity
+        for rule in targets:
+            before = age.decrypt_bytes(rule.path, key) if rule.path.exists() else b""
+            with tempfile.TemporaryDirectory(prefix="agekit-edit-") as directory:
+                path = Path(directory) / rule.path.stem
+                with private_file(path) as stream:
+                    stream.write(before)
+                if run_editor(path, config.start) != 0 or not path.is_file() or path.is_symlink():
+                    warnings.append(
+                        CheckFinding("editor_aborted", "Editor aborted this file.", rule.name)
+                    )
+                    continue
+                after = read_regular(path)
+            if after != before:
+                updates.append((rule, after))
+        _write(updates, lock)
+        if updates and show_diff:
+            paths = [os.path.relpath(rule.path, config.start) for rule, _ in updates]
+            if run_git(config.start, key, ["--", *paths], diff=True):
+                warnings.append(
+                    CheckFinding("diff_failed", "Could not display the decrypted diff.")
+                )
+    report = _report([rule for rule, _ in updates], dry_run=False)
+    return Result(report.data, tuple(warnings), report.lines)
+
+
+def decrypt(config: "RepoConfig", args: "Namespace") -> int:
+    """Write explicit plaintext output after a complete authenticated decryption."""
+    rules = evaluate_rules(config)
+    (rule,) = select_rules(rules, [args.target])
+    with KeySession(config, rules) as session:
+        key = session.identity
+        if args.output is not None:
+            output = args.output.absolute()
+            if output.resolve() in {rule.path, key}:
+                raise AgekitError(
+                    "unsafe_target",
+                    "Output cannot replace the identity or ciphertext.",
+                    ExitCode.USAGE,
+                )
+            require_regular_target(output)
+        data = age.decrypt_bytes(rule.path, key)
+        if args.output is None:
+            sys.stdout.buffer.write(data)
+        else:
+            replace_files({output: data})
+    return 0
+
+
+def _op_create(config: "RepoConfig", key: Path) -> None:
+    try:
+        result = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "op",
+                "document",
+                "create",
+                str(key),
+                "--title",
+                config.op_document,
+                "--file-name",
+                f"{config.name}-pq.key",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            check=False,
+            timeout=config.op_timeout,
+        )
+        if result.returncode == 0:
+            return
+    except subprocess.TimeoutExpired:
+        pass
+    raise AgekitError("op_create_failed", "Could not create the 1Password document.", ExitCode.AUTH)
+
+
+def init(config: "RepoConfig", args: "Namespace") -> Result:
+    """Generate or import a PQ key, then commit only its recipient and backup locally."""
+    recipient = config.recipient or safe_path(config.root, f"recipients/{config.name}.txt")
+    backup = config.locked_key or safe_path(config.root, f"keys/{config.name}-pq.key.age")
+    attrs = safe_path(config.root, ".gitattributes")
+    paths = (recipient, backup, attrs)
+    if len(set(paths)) != len(paths) or config.identity in paths:
+        raise AgekitError(
+            "unsafe_target", "Init outputs must not overlap or replace an identity.", ExitCode.USAGE
+        )
+    for path in paths:
+        require_regular_target(path)
+    existing = args.existing.resolve() if args.existing else None
+    if existing is not None and (existing in {recipient, backup, attrs} or not existing.is_file()):
+        raise AgekitError(
+            "invalid_identity", "Provide a separate existing regular identity file.", ExitCode.USAGE
+        )
+    if not args.yes and (recipient.exists() or backup.exists()):
+        raise AgekitError(
+            "already_initialized",
+            "Recipient or locked key already exists; use --yes to replace.",
+            ExitCode.USAGE,
+        )
+    use_op = not (config.no_op or config.no_input) and shutil.which("op") is not None
+    names = [str(path.relative_to(config.root)) for path in paths]
+    if not args.dry_run:
+        age.require_tty(no_input=config.no_input)
+        age.require_age()
+        with (
+            KeySession(config, {}),
+            tempfile.TemporaryDirectory(prefix="agekit-init-") as directory,
+        ):
+            key = existing or (Path(directory) / "key")
+            if existing is None:
+                age.keygen_pq(key)
+            public = age.public_key(key)
+            if not public.startswith("age1pq1"):
+                raise AgekitError(
+                    "not_pq", "Init requires a post-quantum age identity.", ExitCode.USAGE
+                )
+            locked = Path(directory) / "backup"
+            age.encrypt_passphrase_file(key, locked, no_input=config.no_input)
+            attributes = attrs.read_bytes() if attrs.exists() else b""
+            lines = [line.split() for line in attributes.splitlines()]
+            required = [[b"*.age", b"diff=age"], [b"keys/*.age", b"-diff"]]
+            if lines[-len(required) :] != required:
+                attributes = attributes.rstrip(b"\n") + (b"\n" if attributes else b"")
+                attributes += b"*.age diff=age\nkeys/*.age -diff\n"
+            if use_op:
+                _op_create(config, key)
+            replace_files(
+                {
+                    recipient: (public + "\n").encode(),
+                    backup: locked.read_bytes(),
+                    attrs: attributes,
+                }
+            )
+    action = "Would write" if args.dry_run else "Wrote"
+    return Result(
+        {"files": names, "dry_run": args.dry_run, "op_document": use_op},
+        lines=tuple(f"{action} {name}" for name in names),
+    )
+
+
+def _session_rules(config: "RepoConfig") -> "dict[str, Rule]":
+    return {} if config.recipient is not None or config.rules is None else evaluate_rules(config)
+
+
+def git(config: "RepoConfig", args: "Namespace") -> int:
+    """Run Git with one verified identity shared by all text conversions."""
+    require_git()
+    with KeySession(config, _session_rules(config)) as session:
+        return run_git(config.start, session.identity, args.child, diff=args.command == "diff")
+
+
+def execute(config: "RepoConfig", args: "Namespace") -> int:
+    """Pass a verified identity down to a shell or command and clean up on return."""
+    command = [os.getenv("SHELL") or "/bin/sh"] if args.command == "shell" else args.child
+    with KeySession(config, _session_rules(config)) as session:
+        child_env = os.environ | {"AGEKIT_IDENTITY": str(session.identity), "AGEKIT_SESSION": "1"}
+        return run_child(command, config.start, child_env)

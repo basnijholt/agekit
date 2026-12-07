@@ -1,0 +1,4 @@
+include AGENTS.md uv.lock
+include docs/design.md
+include scripts/agekit
+recursive-include tests *.py

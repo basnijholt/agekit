@@ -1,0 +1,250 @@
+"""Public inspection, authenticated verification, and environment diagnostics."""
+
+import os
+import shutil
+import subprocess
+from collections import Counter
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import age
+from .config import safe_path
+from .errors import AgekitError, ExitCode
+from .gitdiff import require_git
+from .header import read_header
+from .manifest import ciphertext_digest, fingerprints, load_manifest
+from .output import CheckFinding, Result
+from .recipients import parse_recipient
+from .rules import evaluate_rules, nix_command
+from .session import KeySession
+
+if TYPE_CHECKING:
+    from .config import RepoConfig
+    from .manifest import Manifest
+    from .rules import Rule
+
+_ISSUES = {
+    "empty_recipient": "Rule contains an empty recipient.",
+    "invalid_recipient": "Rule contains a malformed recipient.",
+    "invalid_recipients": "Rule does not have a publicKeys list.",
+    "duplicate_recipient": "Rule repeats a recipient.",
+    "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
+}
+_NATIVE = {"mlkem768x25519", "X25519", "ssh-ed25519", "ssh-rsa", "scrypt"}
+
+
+@dataclass(frozen=True, slots=True)
+class FileStatus:
+    """Public inspection result for one rules-relative file."""
+
+    name: str
+    status: str
+    reason: str | None = None
+
+
+def inspect_file(rule: "Rule", lock: "Manifest") -> FileStatus:
+    """Classify a file by its observable shape and optional manifest entry."""
+    if not rule.path.exists():
+        return FileStatus(rule.name, "missing")
+    try:
+        if not rule.path.is_file():
+            raise ValueError
+        header = read_header(rule.path)
+    except (OSError, ValueError):
+        return FileStatus(rule.name, "stale", "invalid_header")
+    actual = Counter(t if t in _NATIVE else "plugin" for t in header.stanza_types)
+    expected = Counter(r.kind for r in rule.recipients)
+    tags = Counter((r.kind, r.tag) for r in rule.recipients if r.tag is not None)
+    if header.armor != rule.armor or actual != expected or Counter(header.ssh_tags) != tags:
+        return FileStatus(rule.name, "stale", "shape_mismatch")
+    return _lock_status(rule, lock)
+
+
+def _lock_status(rule: "Rule", lock: "Manifest") -> FileStatus:
+    if not lock.active:
+        return FileStatus(rule.name, "shape_ok", "anonymous_recipients")
+    entry = lock.entries.get(rule.name)
+    if entry is None:
+        return FileStatus(rule.name, "unverified", "no_lock_entry")
+    if entry.armor != rule.armor or entry.recipients != fingerprints(rule):
+        return FileStatus(rule.name, "stale", "lock_metadata_mismatch")
+    if entry.ciphertext_sha256 != ciphertext_digest(rule.path):
+        return FileStatus(rule.name, "unverified", "ciphertext_changed")
+    return FileStatus(rule.name, "ok")
+
+
+def _orphans(base: "Path", rules: "dict[str, Rule]") -> list[FileStatus]:
+    orphans = []
+    for directory, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for name in files:
+            path = Path(directory) / name
+            relative = path.relative_to(base)
+            if (
+                path.suffix == ".age"
+                and path.is_file()
+                and not path.is_symlink()
+                and relative.parent.as_posix() != "keys"
+                and relative.as_posix().isprintable()
+                and relative.as_posix() not in rules
+            ):
+                orphans.append(FileStatus(relative.as_posix(), "orphan"))
+    return sorted(orphans, key=lambda status: status.name)
+
+
+def _rule_findings(rules: "dict[str, Rule]") -> list[CheckFinding]:
+    return [
+        CheckFinding(issue, _ISSUES[issue], rule.name)
+        for rule in rules.values()
+        for issue in rule.issues
+    ]
+
+
+def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result:
+    """Inspect the rules and optionally authenticate each existing ciphertext."""
+    rules = evaluate_rules(config)
+    lock = load_manifest(config)
+    assert config.rules is not None  # noqa: S101
+    files = [inspect_file(rule, lock) for rule in rules.values()]
+    files.extend(_orphans(config.rules.parent, rules))
+    warnings = _rule_findings(rules)
+    failure = bool(warnings) or any(s.status in {"missing", "stale"} for s in files)
+    if strict:
+        failure |= any(s.status in {"orphan", "unverified"} for s in files)
+    error = None
+    if decrypt:
+        existing = [rule for rule in rules.values() if rule.path.is_file()]
+        if existing:
+            try:
+                with KeySession(config, rules) as session:
+                    key = session.identity
+                    for rule in existing:
+                        if not age.verify_decrypt(rule.path, key):
+                            warnings.append(
+                                CheckFinding(
+                                    "undecryptable", "Could not authenticate ciphertext.", rule.name
+                                )
+                            )
+                            failure = True
+            except AgekitError as exc:
+                error = exc
+    if error is None and (decrypt or strict) and failure:
+        error = AgekitError("check_failed", "Repository did not pass verification.", ExitCode.CHECK)
+    lines = [f"{s.status:10} {s.name}" for s in files]
+    if any(s.status == "shape_ok" for s in files):
+        lines.append("shape_ok checks shape only; age recipients can be anonymous.")
+    return Result(
+        {"files": [asdict(s) for s in files], "lockfile_active": lock.active},
+        tuple(warnings),
+        tuple(lines),
+        error,
+    )
+
+
+def _git_findings(config: "RepoConfig") -> list[CheckFinding]:
+    warnings = []
+    attrs = safe_path(config.root, ".gitattributes")
+    try:
+        lines = attrs.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        lines = []
+    if not any(line.split()[:1] == ["*.age"] and "diff=age" in line.split()[1:] for line in lines):
+        warnings.append(CheckFinding("gitattributes", "Expected *.age diff=age in .gitattributes."))
+    result = subprocess.run(
+        ["git", "config", "--type=bool", "--get", "diff.age.cachetextconv"],  # noqa: S607
+        cwd=config.root,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode not in {0, 1} or result.stdout.strip() == b"true":
+        warnings.append(
+            CheckFinding(
+                "cachetextconv",
+                "Disable diff.age.cachetextconv; it can store plaintext in Git notes.",
+            )
+        )
+    return warnings
+
+
+def _recipient_findings(root: "Path") -> list[CheckFinding]:
+    warnings = []
+    kinds = set()
+    for path in sorted(safe_path(root, "recipients").rglob("*")):
+        if not path.is_file() and not path.is_symlink():
+            continue
+        name = path.relative_to(root).as_posix()
+        try:
+            value = safe_path(root, name).read_text(encoding="utf-8")
+            if not value.strip():
+                warnings.append(CheckFinding("empty_recipient", "Recipient file is empty.", name))
+                continue
+            kinds.add(parse_recipient(value).kind)
+        except (AgekitError, OSError, ValueError):
+            warnings.append(
+                CheckFinding(
+                    "invalid_recipient",
+                    "Recipient file is not valid.",
+                    name if name.isprintable() else None,
+                )
+            )
+    if "mlkem768x25519" in kinds and len(kinds) > 1:
+        warnings.append(
+            CheckFinding("mixed_recipients", "Recipient files mix post-quantum and classic keys.")
+        )
+    return warnings
+
+
+def _backup_findings(config: "RepoConfig") -> list[CheckFinding]:
+    findings: list[CheckFinding] = []
+    backups = set(safe_path(config.root, "keys").glob("*.key.age"))
+    if config.locked_key is not None:
+        backups.add(config.locked_key)
+    for path in sorted(backups):
+        try:
+            safe_path(config.root, path.relative_to(config.root).as_posix())
+            if not path.is_file() or read_header(path).stanza_types != ("scrypt",):
+                raise ValueError
+        except (AgekitError, OSError, ValueError):
+            findings.append(
+                CheckFinding("invalid_backup", "Locked key is not a valid passphrase backup.")
+            )
+    return findings
+
+
+def doctor(config: "RepoConfig") -> Result:
+    """Check dependencies, Git settings, rules, recipients and backup headers."""
+    errors = []
+    tools: dict[str, bool] = {"op": shutil.which("op") is not None}
+    for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
+        try:
+            probe()
+        except AgekitError as exc:
+            errors.append(CheckFinding(exc.code, exc.message))
+            tools[name] = False
+        else:
+            tools[name] = True
+    if tools["git"]:
+        errors.extend(_git_findings(config))
+    if tools["nix"]:
+        try:
+            errors.extend(_rule_findings(evaluate_rules(config)))
+        except AgekitError as exc:
+            errors.append(CheckFinding(exc.code, exc.message))
+    errors.extend(_recipient_findings(config.root))
+    errors.extend(_backup_findings(config))
+    warnings = errors.copy()
+    if not tools["op"]:
+        warnings.append(CheckFinding("optional_op", "1Password CLI is not installed (optional)."))
+    error = None
+    if errors:
+        exit_code = (
+            ExitCode.DEPENDENCY
+            if not all(tools[t] for t in ("age", "nix", "git"))
+            else ExitCode.CHECK
+        )
+        error = AgekitError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+    return Result(
+        {"tools": tools}, tuple(warnings), () if error else ("Environment checks passed.",), error
+    )

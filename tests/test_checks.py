@@ -1,0 +1,176 @@
+import json
+from typing import cast
+
+import pytest
+
+from agekit.header import read_header
+from tests.support import Repo, envelope
+
+
+def _states(repo: Repo, *, strict: bool = False, code: int = 0) -> dict[str, str]:
+    result = repo.cli("status", "--json", *(["--strict"] if strict else []))
+    data = envelope(result, "status", code)
+    assert set(data) == {"files", "lockfile_active"}
+    rows = cast("list[dict[str, str]]", data["files"])
+    assert all(set(row) == {"name", "status", "reason"} for row in rows)
+    return {row["name"]: row["status"] for row in rows}
+
+
+@pytest.mark.parametrize("armor", [False, True])
+@pytest.mark.parametrize("kind", ["pq", "classic", "ssh-ed25519", "ssh-rsa"])
+def test_public_header_agrees_with_real_age_inspect(repo: Repo, kind: str, *, armor: bool) -> None:
+    if kind.startswith("ssh-"):
+        ssh_key = repo.sandbox / "ssh-fixture"
+        repo.run("ssh-keygen", "-q", "-t", kind.removeprefix("ssh-"), "-N", "", "-f", str(ssh_key))
+        recipient = ssh_key.with_suffix(".pub").read_text()
+    else:
+        _, recipient = repo.generate("other", pq=kind == "pq")
+    path = repo.encrypt("a.age", b"test plaintext", recipient.strip(), armor=armor)
+    header = read_header(path)
+    actual = json.loads(repo.run("age-inspect", "--json", str(path)).stdout)
+    assert header.armor is actual["armor"] is armor
+    assert list(header.stanza_types) == actual["stanza_types"]
+    repo.rules({"a.age": [recipient]}, armor=armor)
+    assert _states(repo) == {"a.age": "shape_ok"}
+    if kind.startswith("ssh-"):
+        ssh_other = repo.sandbox / "ssh-other"
+        repo.run(
+            "ssh-keygen", "-q", "-t", kind.removeprefix("ssh-"), "-N", "", "-f", str(ssh_other)
+        )
+        repo.rules({"a.age": [ssh_other.with_suffix(".pub").read_text()]}, armor=armor)
+        assert _states(repo) == {"a.age": "stale"}
+
+
+def test_status_shape_mismatches_orphans_and_grease(repo: Repo) -> None:
+    name = "secrets/a.age"
+    calls = repo.fake_op()
+    path = repo.encrypt(name, b"fixture only")
+    original = path.read_bytes()
+    footer = original.index(b"\n--- ") + 1
+    path.write_bytes(original[:footer] + b"-> fake-grease arg\nAA\n" + original[footer:])
+    assert read_header(path).stanza_types == ("mlkem768x25519",)
+    repo.rules({name: [repo.public]})
+    assert _states(repo) == {name: "shape_ok"}
+    assert b"anonymous" in repo.cli("status").stdout
+    # The header shape is still valid; only authenticated decryption can reject it.
+    checked = repo.cli("check", "--json", "--identity", str(repo.key))
+    envelope(checked, "check", 3)
+    assert b"undecryptable" in checked.stdout
+    assert b"fixture only" not in checked.stdout
+    assert not calls.exists()
+    path.write_bytes(original)
+    _, other = repo.generate("other")
+    repo.rules({name: [repo.public, other]})
+    assert _states(repo) == {name: "stale"}
+    _, classic = repo.generate("classic", pq=False)
+    repo.rules({name: [classic]})
+    assert _states(repo) == {name: "stale"}
+    repo.rules({name: [repo.public]}, armor=True)
+    assert _states(repo) == {name: "stale"}
+    repo.rules({name: [repo.public], "missing.age": [repo.public]})
+    repo.encrypt("orphan.age", b"orphan fixture")
+    repo.encrypt("keys/locked.key.age", b"excluded fixture")
+    assert _states(repo, strict=True, code=3) == {
+        name: "shape_ok",
+        "missing.age": "missing",
+        "orphan.age": "orphan",
+    }
+    path.write_bytes(b"truncated age")
+    assert _states(repo)[name] == "stale"
+
+
+def test_lock_catches_same_count_rotation_and_ciphertext_drift(repo: Repo) -> None:
+    name = "secrets/a.age"
+    _, first = repo.generate("first")
+    _, second = repo.generate("second")
+    repo.rules({name: [repo.public, first]})
+    repo.encrypt(name, b"original", repo.public, first)
+    assert _states(repo) == {name: "shape_ok"}
+    (repo.root / ".agekit.toml").write_text("lockfile = true\n")
+    assert _states(repo, strict=True, code=3) == {name: "unverified"}
+    assert not (repo.root / "agekit.lock.json").exists()
+    envelope(repo.cli("set", "a", "--stdin", "--json", data=b"original"), "set", 0)
+    assert _states(repo) == {name: "ok"}
+    repo.rules({name: [second, repo.public]})
+    assert _states(repo) == {name: "stale"}
+    envelope(
+        repo.cli("rekey", "a", "--stale-only", "--json", "--identity", str(repo.key)), "rekey", 0
+    )
+    assert _states(repo) == {name: "ok"}
+    repo.rules({name: [repo.public, second]})
+    assert _states(repo) == {name: "ok"}
+    repo.encrypt(name, b"ciphertext changed", repo.public, second)
+    assert _states(repo) == {name: "unverified"}
+    opts = ("--json", "--identity", str(repo.key))
+    envelope(repo.cli("verify", *opts), "check", 0)
+    envelope(repo.cli("check", "--strict", *opts), "check", 3)
+    (repo.root / "agekit.lock.json").write_text('{"version":true,"files":{}}')
+    envelope(repo.cli("status", "--json"), "status", 2)
+
+
+def test_check_json_authenticates_every_file_without_printing_plaintext(repo: Repo) -> None:
+    names = ["a.age", "b.age", "c.age"]
+    repo.rules({name: [repo.public] for name in names})
+    for name in names:
+        repo.encrypt(name, b"plaintext fixture canary")
+    calls = repo.fake_op()
+    good = repo.cli("check", "--json")
+    envelope(good, "check", 0)
+    assert b"plaintext fixture canary" not in good.stdout + good.stderr
+    assert calls.read_bytes() == b"get\n"
+    _, foreign = repo.generate("foreign")
+    repo.encrypt(names[1], b"not visible", foreign)
+    corrupt = repo.root / names[2]
+    changed = bytearray(corrupt.read_bytes())
+    changed[-1] ^= 1
+    corrupt.write_bytes(changed)
+    failed = repo.cli("check", "--json")
+    envelope(failed, "check", 3)
+    assert [w["file"] for w in json.loads(failed.stdout)["warnings"]] == names[1:]
+    assert all(w["code"] == "undecryptable" for w in json.loads(failed.stdout)["warnings"])
+    assert calls.read_bytes() == b"get\nget\n"
+    envelope(repo.cli("check", "--json", "--no-input"), "check", 4)
+    assert calls.read_bytes() == b"get\nget\n"
+
+
+def test_doctor_json_catches_empty_recipients_git_config_and_bad_backup(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    recipients = repo.root / "recipients"
+    recipients.mkdir()
+    empty = recipients / "m5.txt"
+    empty.touch()
+    broken = recipients / "broken.txt"
+    broken.write_text("invalid recipient")
+    backup = repo.encrypt("keys/bad.key.age", b"not a passphrase backup")
+    failed = repo.cli("doctor", "--json")
+    envelope(failed, "doctor", 3)
+    problems = {w["code"]: w["file"] for w in json.loads(failed.stdout)["warnings"]}
+    assert problems == {
+        "gitattributes": None,
+        "cachetextconv": None,
+        "empty_recipient": "recipients/m5.txt",
+        "invalid_recipient": "recipients/broken.txt",
+        "invalid_backup": None,
+        "optional_op": None,
+    }
+    backup.unlink()
+    broken.unlink()
+    empty.unlink()
+    repo.backup()
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    envelope(repo.cli("doctor", "--json"), "doctor", 0)
+    (repo.sandbox / "bin/age").unlink()
+    repo.script("age", "print('v1.2.1')")
+    envelope(repo.cli("doctor", "--json"), "doctor", 5)
+    (repo.sandbox / "bin/age").unlink()
+    envelope(repo.cli("doctor", "--json"), "doctor", 5)
+
+
+def test_color_follows_tty_and_no_color(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public, ""]})
+    pipes = repo.cli("status")
+    assert pipes.returncode == 0
+    assert b"\x1b[" not in pipes.stdout + pipes.stderr
+    assert b"\x1b[33m" in repo.tty("status").output
+    repo.paths["NO_COLOR"] = ""
+    assert b"\x1b[" not in repo.tty("status").output

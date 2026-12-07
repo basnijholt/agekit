@@ -1,0 +1,194 @@
+# agekit design
+
+## Why direct Nix and age?
+
+Nix is the authority for agenix rule evaluation. age is the authority for cryptography, passphrase prompts, and authentication. agekit projects the rule set with one `nix-instantiate --eval --strict --json` call (or one `nix eval --json` call if the classic binary is absent). It passes each rule's recipient list and `armor` directly to age.
+
+Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://github.com/ryantm/agenix/pull/366) closed unmerged on 2026-04-03; `agenix -c` is SSH-only, and `ragenix` does not provide PQ support. An agenix rekey evaluates a listing and evaluates recipient and armor attributes per file (2N+1 Nix evaluations). A single projection also exposes blank recipients before encrypting instead of letting an empty input fail late.
+
+## What the checks prove
+
+| Layer | Evidence | Limit |
+|---|---|---|
+| `shape_ok` | Binary or armored header, type and count of real stanzas, short SSH recipient tags, rule armor | PQ and X25519 stanzas are anonymous. Same-count key rotation can be invisible. GREASE stanzas do not contribute to the shape. |
+| `ok` | Shape plus matching `agekit.lock.json` record | The record is a trusted, committed account of which public inputs produced that ciphertext. It is not a cryptographic proof of the full recipient set. |
+| `check` | Shape/drift checks plus authenticated decryption to `/dev/null` | Proves decryptability and integrity for the current identity, not for all recipients. |
+
+`stale` indicates a shape or recorded recipient mismatch. `unverified` means the lockfile is active but the entry is missing or the ciphertext digest diverges. `missing` means a rule has no file. `orphan` means an `.age` file under the rules directory has no rule; direct `keys/*.age` backups are excluded. `status --strict` fails for findings or drift. `check` fails for rule issues, missing or stale files, and unsuccessful decryption; `--strict` adds orphan and unverified failures.
+
+Only public metadata enters the lockfile: version 1, a `files` map keyed by rules-relative path, SHA-256 of the **ciphertext bytes**, armor flag, and sorted SHA-256 prefixes (16 hex digits) of normalized public recipients. Not even a hash of plaintext is safe to publish. Removing the opt-in file and setting disables the lockfile; inspection never creates it.
+
+## Configuration
+
+`--repo` or `AGEKIT_REPO` sets the discovery directory (default: cwd). The nearest Git root, or the discovery directory if none, contains `.agekit.toml` and `agekit.lock.json`. A rule's targets are relative to the rules file directory.
+
+Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > TOML `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix`. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; TOML paths are relative to the root.
+
+Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+
+## Lifecycle and trust
+
+Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. Passphrase operations cannot start without a controlling terminal. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
+
+Each generated session key goes in a `0700` directory with a `0600` file created exclusively and without following a symlink. `$XDG_RUNTIME_DIR` is preferred, with the platform temporary directory as fallback. Context exit, SIGINT unwinding, SIGTERM and SIGHUP trigger cleanup. Later sessions reap directories owned by the user whose recorded PID is dead. SIGKILL, system crashes, storage, swap, or backups are not secure-erasure scenarios. This is not protection from a compromised user account or machine.
+
+Writes validate rule names and reject path traversal, absolute rule targets, and symlinks. Files are replaced atomically **per destination**, not as one filesystem transaction. Rekey decrypts all selected files before encryption and replacement, preventing a failed decryption from leaving a partially rekeyed set. I/O failures or concurrent repository modifications during replacement are outside that guarantee. Nix rules, repository state, Git settings/aliases, the editor (including plugins), age plugins, and any spawned command must be trusted. Plaintext is exposed to the chosen editor, explicit output destinations, and requested decrypted diffs. Git's own arbitrary commands can have side effects; agekit does not sandbox them.
+
+For cross-run unlock, `exec` and `shell` pass the verified key path and `AGEKIT_SESSION=1` to descendants, while the parent owns its lifetime. An authenticated 1Password session is the other supported approach. A timed persistent tmpfs cache would reduce prompts across unrelated processes at the cost of longer-lived key exposure and harder invalidation. It is deferred pending a human decision.
+
+## Class model
+
+```mermaid
+classDiagram
+    class RepoConfig {
+        +Path start
+        +Path root
+        +Path rules
+        +Path identity
+        +bool no_input
+    }
+    class Rule {
+        +str name
+        +Path path
+        +Recipient[] recipients
+        +bool armor
+        +validate_write()
+    }
+    class AgeHeader {
+        +bool armor
+        +str[] stanza_types
+        +tuple[] ssh_tags
+    }
+    class KeySession {
+        +identity Path
+        +__enter__()
+        +__exit__()
+    }
+    class CheckFinding {
+        +str code
+        +str message
+        +str file
+    }
+    class Manifest {
+        +bool active
+        +LockEntry[] entries
+    }
+    class ExitCode {
+        <<enumeration>>
+        SUCCESS
+        RUNTIME
+        USAGE
+        CHECK
+        AUTH
+        DEPENDENCY
+        INTERRUPTED
+    }
+    class AgekitError {
+        +str code
+        +str message
+        +str hint
+    }
+    KeySession --> RepoConfig : settings
+    KeySession --> Rule : fallback verification
+    Rule ..> AgeHeader : shape comparison
+    Rule ..> Manifest : drift comparison
+    Rule ..> CheckFinding : issue reporting
+    AgekitError --> ExitCode
+```
+
+## Sequences
+
+### Unlock
+
+```mermaid
+sequenceDiagram
+    participant C as Command
+    participant S as KeySession
+    participant O as 1Password
+    participant A as age / age-keygen
+    C->>S: Enter and request identity
+    alt Explicit plaintext identity
+        S->>S: Check file ownership and permissions
+    else Explicit encrypted identity
+        S->>A: Verify TTY, then unlock once
+    else op allowed and available
+        S->>O: document get (detached, bounded)
+        opt op unavailable or fails
+            S->>A: Verify TTY, then unlock backup
+        end
+    else Passphrase fallback
+        S->>A: Verify TTY, then unlock backup
+    end
+    S->>A: Derive public recipient
+    S->>S: Compare to configured recipient or rules
+    S-->>C: Return verified path, or fail closed
+    C->>S: Exit; discard owned key
+```
+
+### Edit
+
+```mermaid
+sequenceDiagram
+    participant C as edit
+    participant N as Nix
+    participant S as KeySession
+    participant A as age
+    participant E as Editor
+    participant F as Ciphertexts
+    C->>N: Evaluate once; validate targets
+    C->>S: Request identity once
+    loop Each target
+        C->>A: Decrypt existing file
+        C->>E: Edit temporary owner-only file
+        E-->>C: Return status and edited content
+    end
+    C->>A: Encrypt changed, accepted edits
+    C->>F: Stage ciphertexts, replace per file
+    opt TTY and diff enabled
+        C->>C: Decrypted diff with same identity
+    end
+    C->>S: Cleanup
+```
+
+### Rekey
+
+```mermaid
+sequenceDiagram
+    participant C as rekey
+    participant N as Nix
+    participant S as KeySession
+    participant A as age
+    participant F as Ciphertexts
+    C->>N: Evaluate once; preflight
+    C->>S: Request identity once
+    loop All selected existing files
+        C->>A: Decrypt into memory
+    end
+    alt Any decryption failed
+        C->>S: Cleanup without writing
+    else All decryptions succeeded
+        C->>A: Encrypt with current rule recipients and armor
+        C->>F: Stage all outputs and replace per file
+        C->>S: Cleanup
+    end
+```
+
+### Diff
+
+```mermaid
+sequenceDiagram
+    participant C as diff / git
+    participant S as KeySession
+    participant G as Git
+    participant T as _textconv
+    participant A as age
+    C->>S: Request identity once
+    C->>G: Ephemeral driver and cachetextconv=false
+    loop Each ciphertext revision
+        G->>T: Convert file with AGEKIT_TEXTCONV_KEY
+        T->>A: Decrypt without a controlling TTY
+        T-->>G: Plaintext or fixed fallback (no diagnostics)
+    end
+    G-->>C: Exit status; no plaintext notes
+    C->>S: Cleanup
+```
