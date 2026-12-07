@@ -30,6 +30,12 @@ class RepoConfig:
     no_input: bool = False
     write_lock: bool = False
     skip_empty_recipients: bool = False
+    rules_source: Path | None = None  # Explicit filename before resolving symlinks.
+
+    @property
+    def selected_rules(self) -> Path | None:
+        """Return the selected rules path before following symlinks."""
+        return self.rules_source or self.rules
 
 
 def relative_path(value: str) -> Path:
@@ -65,13 +71,17 @@ def _git_root(start: Path) -> Path | None:
     return next((p for p in (start, *start.parents) if (p / ".git").exists()), None)
 
 
-def _rules_path(start: Path, root: Path, override: object, configured: object) -> Path | None:
+def _explicit_rules_path(
+    start: Path, root: Path, override: object, configured: object
+) -> Path | None:
     explicit = _text(override)
     if explicit is not None:
-        return (start / explicit).resolve()
+        return start / explicit
     configured_path = _text(configured)
-    if configured_path is not None:
-        return (root / configured_path).resolve()
+    return root / configured_path if configured_path is not None else None
+
+
+def _discover_rules(start: Path, root: Path) -> Path | None:
     ancestors = start.relative_to(root).parts
     return next(
         (
@@ -158,18 +168,20 @@ def load_config(args: "Namespace") -> RepoConfig:
         raise AgekitError("config", "Invalid personal key name.", ExitCode.USAGE)
     cli_identity = getattr(args, "identity", None) or os.getenv("AGEKIT_IDENTITY")
     identity = _text(cli_identity if cli_identity is not None else raw.get("identity"))
+    rules_source = _explicit_rules_path(
+        start,
+        root,
+        getattr(args, "rules", None)
+        or os.getenv("AGENIX_RULES")
+        or os.getenv("RULES")
+        or os.getenv("AGEKIT_RULES"),
+        raw.get("rules"),
+    )
     return RepoConfig(
         start=start,
         root=root,
-        rules=_rules_path(
-            start,
-            root,
-            getattr(args, "rules", None)
-            or os.getenv("AGENIX_RULES")
-            or os.getenv("RULES")
-            or os.getenv("AGEKIT_RULES"),
-            raw.get("rules"),
-        ),
+        rules=rules_source.resolve() if rules_source is not None else _discover_rules(start, root),
+        rules_source=rules_source,
         recipient=personal_path("recipient", recipient),
         locked_key=personal_path("locked_key", locked),
         identity=((start if cli_identity is not None else root) / identity).resolve()

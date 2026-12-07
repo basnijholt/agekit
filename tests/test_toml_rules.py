@@ -1,5 +1,7 @@
+import base64
 import json
 import os
+import struct
 import sys
 from unittest.mock import patch
 
@@ -8,8 +10,23 @@ import pytest
 from agekit import files
 from agekit.config import RepoConfig
 from agekit.errors import AgekitError, ExitCode
+from agekit.recipients import parse_recipient
 from agekit.rules import evaluate_rules
 from tests.support import Repo, envelope
+
+
+def _assert_nix_parity(repo: Repo, assertions: str) -> None:
+    # Compare actual Rule objects while running Nix with the fixture's isolated environment.
+    script = """
+from pathlib import Path
+from agekit.config import RepoConfig
+from agekit.rules import evaluate_rules
+root = Path.cwd()
+toml, nix = (evaluate_rules(RepoConfig(root, root, root / name))
+             for name in ('policy.TOML', 'policy.rules'))
+assert toml == nix
+"""
+    repo.run(sys.executable, "-c", script + assertions)
 
 
 def test_toml_and_nix_rules_are_equivalent(repo: Repo) -> None:
@@ -46,18 +63,9 @@ in {{
   "empty.age".publicKeys = [];
 }}
 """)
-    # Compare actual Rule objects while running Nix with the fixture's isolated environment.
-    repo.run(
-        sys.executable,
-        "-c",
+    _assert_nix_parity(
+        repo,
         """
-from pathlib import Path
-from agekit.config import RepoConfig
-from agekit.rules import evaluate_rules
-root = Path.cwd()
-toml, nix = (evaluate_rules(RepoConfig(root, root, root / name))
-             for name in ('policy.TOML', 'policy.rules'))
-assert toml == nix
 assert toml['issues.age'].issues == (
     'duplicate_recipient', 'empty_recipient', 'invalid_recipient', 'mixed_recipients'
 )
@@ -72,6 +80,48 @@ assert toml['issues.age'].issues == (
         envelope(
             repo.cli("set", "blank", *opts, "--skip-empty-recipients", data=b"fixture"), "set", 3
         )
+
+
+def _inline_keys(keys: list[str]) -> str:
+    return ", ".join(f"{{key = {json.dumps(key)}}}" for key in keys)
+
+
+def _repeated_group(keys: list[str], depth: int) -> str:
+    return f"[groups]\ng0 = [{_inline_keys(keys)}]\n" + "".join(
+        f'g{i} = ["g{i - 1}", "g{i - 1}"]\n' for i in range(1, depth + 1)
+    )
+
+
+def test_large_and_repeated_recipient_lists_match_nix(repo: Repo) -> None:
+    # Synthetic SSH public blobs: length-prefixed algorithm and 32-byte key.
+    prefix = struct.pack(">I11sI", 11, b"ssh-ed25519", 32)
+    keys = [
+        f"ssh-ed25519 {base64.b64encode(prefix + i.to_bytes(32, 'big')).decode()}"
+        for i in range(1025)
+    ]
+    leaf = [keys[0], keys[2], "", "invalid"]
+    (repo.root / "policy.TOML").write_text(
+        _repeated_group(leaf, 11)
+        + f"""[files."flat.age"]
+recipients = [{_inline_keys(keys)}]
+[files."repeated.age"]
+recipients = [{_inline_keys(keys[-1:])}, "g11", {_inline_keys(keys[1:2])}]
+"""
+    )
+    repo.rules(
+        {"flat.age": keys, "repeated.age": [keys[-1], *(leaf * 2048), keys[1]]},
+        path=repo.root / "policy.rules",
+    )
+    _assert_nix_parity(
+        repo,
+        """
+assert len(toml['flat.age'].recipients) == 1025
+assert toml['flat.age'].issues == ()
+assert toml['repeated.age'].issues == (
+    'duplicate_recipient', 'empty_recipient', 'invalid_recipient'
+)
+""",
+    )
 
 
 def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo) -> None:
@@ -114,6 +164,40 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
     missing = repo.cli("status", "--json", cwd=nested)
     envelope(missing, "status", 2)
     assert json.loads(missing.stdout)["error"]["code"] == "missing_rules"
+
+
+@pytest.mark.parametrize("selection", ["discovery", "cli", "config", "environment"])
+def test_symlinked_toml_rules_use_selected_filename(nix_free_repo: Repo, selection: str) -> None:
+    repo = nix_free_repo
+    (repo.root / "policy").write_text("[files]\n")
+    (repo.root / "secrets.toml").symlink_to("policy")
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    args: tuple[str, ...] = ()
+    if selection == "cli":
+        args = ("--rules", "secrets.toml")
+    elif selection == "config":
+        (repo.root / ".agekit.toml").write_text('rules = "secrets.toml"\n')
+    elif selection == "environment":
+        repo.paths["RULES"] = "secrets.toml"
+    assert envelope(repo.cli("status", "--json", *args), "status", 0)["files"] == []
+    result = repo.cli("doctor", "--json", *args)
+    envelope(result, "doctor", 0)
+    body = json.loads(result.stdout)
+    assert body["data"]["tools"]["nix"] is False
+    assert [w["code"] for w in body["warnings"]] == ["optional_op"]
+
+
+def test_explicit_nix_symlink_keeps_resolved_rule_paths(repo: Repo) -> None:
+    nested = repo.root / "nested"
+    nested.mkdir()
+    repo.rules({"a.age": [repo.public]}, path=nested / "policy.toml")
+    (repo.root / "policy").symlink_to("nested/policy.toml")
+    envelope(
+        repo.cli("set", "a", "--rules", "policy", "--stdin", "--json", data=b"fixture"), "set", 0
+    )
+    assert (nested / "a.age").is_file()
+    assert not (repo.root / "a.age").exists()
 
 
 def test_nix_free_toml_workflow(nix_free_repo: Repo) -> None:
@@ -230,21 +314,14 @@ def test_toml_empty_files_table_is_valid(nix_free_repo: Repo) -> None:
     }
 
 
-def test_toml_expansion_limit_applies_only_to_used_groups(nix_free_repo: Repo) -> None:
-    groups = b'[groups]\ng0 = [{key = ""}]\n' + b"".join(
-        f'g{i} = ["g{i - 1}", "g{i - 1}"]\n'.encode() for i in range(1, 12)
-    )
-    assert _toml_status(nix_free_repo, b"[files]\n" + groups, code=0)["data"] == {
-        "files": [],
-        "lockfile_active": False,
-    }
-    rule = b'[files."a.age"]\nrecipients = ["g10"'
-    _toml_status(nix_free_repo, rule + b"]\n" + groups, code=0)
-    assert _toml_status(nix_free_repo, rule + b', "g0"]\n' + groups)["error"] == {
-        "code": "invalid_rule",
-        "message": "Rule expands to more than 1024 recipients.",
-        "hint": None,
-    }
+def test_shared_toml_subtrees_are_not_flattened(nix_free_repo: Repo) -> None:
+    repo = nix_free_repo
+    path = repo.root / "secrets.toml"
+    path.write_text(_repeated_group([repo.public], 12) + '[files."a.age"]\nrecipients = ["g12"]\n')
+    with patch("agekit.rules.parse_recipient", wraps=parse_recipient) as parse:
+        rule = evaluate_rules(RepoConfig(repo.root, repo.root, path))["a.age"]
+        assert rule.issues == ("duplicate_recipient",)
+        assert parse.call_count == 2
 
 
 @pytest.mark.parametrize(

@@ -245,7 +245,7 @@ def doctor(config: "RepoConfig") -> Result:
     """Check dependencies, Git settings, rules, recipients and backup headers."""
     errors = []
     has_rules = config.rules is not None and config.rules.is_file()
-    needs_nix = has_rules and not is_toml_rules(config.rules)
+    needs_nix = has_rules and not is_toml_rules(config.selected_rules)
     tools: dict[str, bool] = {"op": shutil.which("op") is not None}
     for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
         try:

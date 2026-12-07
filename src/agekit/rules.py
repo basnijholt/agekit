@@ -4,8 +4,8 @@ import json
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -15,16 +15,14 @@ from .errors import AgekitError, ExitCode
 from .recipients import Recipient, parse_recipient
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from .config import RepoConfig
 
 _EXPRESSION = (
     "{ rulesFile }: builtins.mapAttrs "
     "(_: r: { publicKeys = r.publicKeys or null; armor = r.armor or false; }) (import rulesFile)"
 )
-_MAX_TOML_RECIPIENTS = 1024
-_TomlTree: TypeAlias = str | tuple["_TomlTree", ...]
+_MAX_GROUP_VISITS = 2
+_TomlTree: TypeAlias = tuple["str | _TomlTree", ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +63,9 @@ def _rule(base: Path, name: str, value: object) -> Rule:
 
 
 def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
-    if not isinstance(keys, list):
+    # Nix supplies a JSON list; TOML streams leaves from the validated group graph.
+    if not isinstance(keys, (list, Iterator)):
         return (), ("invalid_recipients",)
-    if not keys:
-        return (), ("empty_recipient",)
     issues: set[str] = set()
     recipients: dict[str, Recipient] = {}
     for key in keys:
@@ -85,6 +82,8 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
         if recipient.text in recipients:
             issues.add("duplicate_recipient")
         recipients[recipient.text] = recipient
+    if not recipients and not issues:
+        issues.add("empty_recipient")
     kinds = {recipient.kind for recipient in recipients.values()}
     if "mlkem768x25519" in kinds and len(kinds) > 1:
         issues.add("mixed_recipients")
@@ -133,7 +132,7 @@ def _toml_tree(
     cache: dict[Path, str],
 ) -> _TomlTree:
     # Validate the graph using DFS, sharing group subtrees instead of flattening them.
-    stack: list[tuple[str | None, Iterator[object], list[_TomlTree]]] = [
+    stack: list[tuple[str | None, Iterator[object], list[str | _TomlTree]]] = [
         (None, iter(_toml_items(items)), [])
     ]
     active: set[str] = set()
@@ -143,8 +142,7 @@ def _toml_tree(
             if not isinstance(item, str):
                 parts.append(_toml_key(item, base, cache))
             elif item in trees:
-                if (tree := trees[item]) != ():
-                    parts.append(tree)
+                parts.append(trees[item])
             elif item in active:
                 raise _invalid_rule("Recipient groups must not form cycles.")
             elif item in groups:
@@ -154,19 +152,18 @@ def _toml_tree(
             else:
                 raise _invalid_rule("Unknown recipient group.")
         else:
-            # Omit empty branches and collapse aliases so traversal costs scale with leaves.
-            tree = parts[0] if len(parts) == 1 else tuple(parts)
+            tree = tuple(parts)
             if name is None:
                 return tree
             trees[name] = tree
             active.remove(name)
             stack.pop()
-            if parts:
-                stack[-1][2].append(tree)
+            stack[-1][2].append(tree)
 
 
-def _toml_leaves(tree: _TomlTree) -> "Iterator[str]":
-    stack: list[Iterator[_TomlTree]] = [iter((tree,))]
+def _toml_leaves(tree: _TomlTree) -> Iterator[str]:
+    stack = [iter(tree)]
+    visits: dict[int, int] = {}
     while stack:
         item = next(stack[-1], None)
         if item is None:
@@ -174,7 +171,13 @@ def _toml_leaves(tree: _TomlTree) -> "Iterator[str]":
         elif isinstance(item, str):
             yield item
         else:
-            stack.append(iter(item))
+            # A third traversal of the same subtree cannot add a key or finding.
+            # Count visits by identity: hashing a subtree would itself expand the DAG.
+            branch = id(item)
+            count = visits.get(branch, 0)
+            if count < _MAX_GROUP_VISITS:
+                visits[branch] = count + 1
+                stack.append(iter(item))
 
 
 def _toml_rules(path: Path) -> dict[str, Rule]:
@@ -201,12 +204,10 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
         if not isinstance(value, dict) or value.keys() - {"recipients", "armor"}:
             raise _invalid_rule("Malformed TOML file rule.")
         tree = _toml_tree(value.get("recipients"), groups, trees, path.parent, cache)
-        keys = list(islice(_toml_leaves(tree), _MAX_TOML_RECIPIENTS + 1))
-        if len(keys) > _MAX_TOML_RECIPIENTS:
-            raise _invalid_rule(f"Rule expands to more than {_MAX_TOML_RECIPIENTS} recipients.")
-        # Feed the same projection to the validator as the Nix evaluator does.
         rules[name] = _rule(
-            path.parent, name, {"publicKeys": keys, "armor": value.get("armor", False)}
+            path.parent,
+            name,
+            {"publicKeys": _toml_leaves(tree), "armor": value.get("armor", False)},
         )
     return rules
 
@@ -227,7 +228,7 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
         raise AgekitError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
-    if is_toml_rules(rules):
+    if is_toml_rules(config.selected_rules):
         return _toml_rules(rules)
     command = nix_command()
     args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]

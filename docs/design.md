@@ -28,7 +28,7 @@ Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The 
 
 ### TOML rules
 
-A `.toml` rules file (extension matched case-insensitively) has a required `[files]` table and an optional `[groups]` table; no other top-level keys are allowed. An empty `[files]` table is valid. Each file uses a canonical `.age` path and has a required `recipients` array and optional boolean `armor` (default `false`). Groups are named recipient arrays that expand in list order. Use the same item syntax in either array:
+A `.toml` rules file has a required `[files]` table and an optional `[groups]` table; no other top-level keys are allowed. The extension is matched case-insensitively on the selected filename, not on the target of a rules-file symlink. An empty `[files]` table is valid. Each file uses a canonical `.age` path and has a required `recipients` array and optional boolean `armor` (default `false`). Groups are named recipient arrays that expand in list order. Use the same item syntax in either array:
 
 ```toml
 [groups]
@@ -43,7 +43,7 @@ armor = true
 
 A string references a group, `{ file = "..." }` reads a regular UTF-8 file containing one public recipient, and `{ key = "..." }` supplies a public recipient inline. Both ciphertext and recipient-file paths are relative to the rules file and disallow parent traversal and symlinks. Group references must exist and cannot form cycles, even in unused groups. Expansion preserves repeated recipients so they produce the same findings as Nix rules; a recipient file is read once per evaluation.
 
-Unused groups are validated without being expanded. Each file rule may expand to at most 1,024 recipient items, counting repeated and blank entries before recipient validation.
+Unused groups are validated without being expanded. For a file rule, agekit visits a shared group at most twice: a third visit cannot add a recipient or change a finding. This keeps validation proportional to the group definitions without imposing a size limit on valid recipient lists.
 
 ## Lifecycle and trust
 
