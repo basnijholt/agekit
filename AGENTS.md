@@ -33,7 +33,7 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L310) |
 | An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L95) |
 | A terminal-reading `exec` started in the background can accept input after `fg`. | [`test_background_exec_accepts_terminal_input_after_fg`](tests/test_lifecycle.py#L109) |
-| TERM/HUP reaches the command group. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L59) |
+| TERM/HUP reaches the command group when agekit owns it. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L59) |
 | Git shuts down before the session key is removed, including its pager on TERM and a non-TTY Git command on SIGINT. | [`test_git_pager_stops_before_session_cleanup`](tests/test_lifecycle.py#L142), [`test_git_sigint_stops_git_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L180) |
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L122) |
 | Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L30) |
@@ -59,7 +59,8 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first agenix reposi
 | Vim and Neovim do not persist undo or backup files, even if user config enables them. | [`test_vim_family_edit_disables_user_config_persistence`](tests/test_writes.py#L281) |
 | Edit authenticates every existing target before opening the first editor. | [`test_edit_decrypts_every_target_before_launching_editor`](tests/test_writes.py#L300) |
 | The editor’s terminal output does not enter captured JSON or stderr. | [`test_editor_terminal_io_stays_out_of_captured_json`](tests/test_lifecycle.py#L233) |
-| A piped command leaves the shell job’s terminal available for downstream consumers. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L261) |
+| Both ends of a shell pipeline can read from the terminal. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L261), [`test_exec_pipeline_producer_can_read_terminal_stdin`](tests/test_lifecycle.py#L309) |
+| Cancellation sent to agekit in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L325) |
 | Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L234) |
 | Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L250) |
 | SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L271) |

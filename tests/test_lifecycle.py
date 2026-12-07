@@ -304,3 +304,43 @@ assert sys.stdin.readline() == 'producer finished\\n'""",
         raise
     assert (result.code, result.prompts) == (0, 0), result.output
     assert done.exists()
+
+
+def test_exec_pipeline_producer_can_read_terminal_stdin(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    script = """consumer() { read -r line && [ "$line" = 'fixture input' ]; }
+    agekit exec --identity "$1" -- sh -c '
+        echo PRODUCER_READY >&2
+        read -r line && printf "%s\\n" "$line"
+    ' | consumer"""
+    result = terminal(
+        ["sh", "-m", "-c", script, "fixture", str(repo.key)],
+        repo.root,
+        repo.paths,
+        action=(b"PRODUCER_READY", b"fixture input\n"),
+    )
+    assert (result.code, result.prompts) == (0, 0), result.output
+
+
+def test_exec_pipeline_cancellation_does_not_signal_consumer(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    repo.fake_op()
+    repo.script(
+        "producer",
+        """import os, signal, time
+from pathlib import Path
+key = Path(os.environ['AGEKIT_IDENTITY'])
+def stop(signum, frame):
+    time.sleep(0.1)
+    assert key.is_file()
+    print('producer stopped', flush=True)
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+os.kill(os.getppid(), signal.SIGTERM)
+time.sleep(5)""",
+    )
+    script = """consumer() { read -r line && [ "$line" = 'producer stopped' ]; }
+    agekit exec -- producer | consumer"""
+    result = terminal(["sh", "-m", "-c", script], repo.root, repo.paths)
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert not list(repo.runtime.iterdir())

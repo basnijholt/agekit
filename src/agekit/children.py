@@ -64,18 +64,18 @@ def _signal_group(group: int, signum: int) -> bool:
 
 
 def _has_pipe() -> bool:
-    for fd in (0, 1):
+    for fd in (0, 1, 2):
         with suppress(OSError):
             if stat.S_ISFIFO(os.fstat(fd).st_mode):
                 return True
     return False
 
 
-def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None, *, handoff: bool) -> int:
+def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None) -> int:
     if tty is None:
         return process.wait()
     group = os.getpgrp()
-    if handoff and os.tcgetpgrp(tty) == group:
+    if os.tcgetpgrp(tty) == group:
         _set_foreground(tty, process.pid)
     while True:
         _, status = os.waitpid(process.pid, os.WUNTRACED)
@@ -83,12 +83,6 @@ def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None, *, handoff:
             process.returncode = os.waitstatus_to_exitcode(status)
             return process.returncode
         if os.WSTOPSIG(status) in {signal.SIGTTIN, signal.SIGTTOU}:
-            if not handoff:
-                raise AgekitError(
-                    "pipeline_terminal",
-                    "A piped command cannot take over the terminal.",
-                    ExitCode.USAGE,
-                )
             if os.tcgetpgrp(tty) != process.pid:
                 # If we're still in the background, the kernel stops our job on
                 # SIGTTOU here until the shell foregrounds it; then the ioctl can complete.
@@ -96,12 +90,22 @@ def _wait_child(process: "subprocess.Popen[bytes]", tty: int | None, *, handoff:
         else:
             _return_terminal(tty, process.pid)
             os.kill(os.getpid(), signal.SIGTSTP)
-            if handoff and os.tcgetpgrp(tty) == group:
+            if os.tcgetpgrp(tty) == group:
                 _set_foreground(tty, process.pid)
         _signal_group(process.pid, signal.SIGCONT)
 
 
-def _stop_child(process: "subprocess.Popen[bytes]", signum: int) -> None:
+def _stop_child(process: "subprocess.Popen[bytes]", signum: int, *, shared_group: bool) -> None:
+    if shared_group:
+        # In a shell pipeline we don't own the group and must not signal its other members.
+        process.send_signal(signum)
+        process.send_signal(signal.SIGCONT)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        return
     _signal_group(process.pid, signum)
     _signal_group(process.pid, signal.SIGCONT)
     deadline = time.monotonic() + 1
@@ -117,11 +121,15 @@ def _stop_child(process: "subprocess.Popen[bytes]", signum: int) -> None:
 
 
 def _finish_child(
-    process: "subprocess.Popen[bytes]", tty: int | None, cancelled: int | None
+    process: "subprocess.Popen[bytes]",
+    tty: int | None,
+    cancelled: int | None,
+    *,
+    shared_group: bool,
 ) -> None:
     try:
         if cancelled is not None or process.returncode is None:
-            _stop_child(process, cancelled or signal.SIGTERM)
+            _stop_child(process, cancelled or signal.SIGTERM, shared_group=shared_group)
     finally:
         if tty is not None:
             with suppress(OSError):
@@ -154,7 +162,7 @@ def run_child(
     cancel_on_sigint: bool = False,
     terminal_io: bool = False,
 ) -> int:
-    """Supervise a command in its own process group without detaching its terminal."""
+    """Supervise a command without detaching it from its controlling terminal."""
     process: subprocess.Popen[bytes] | None = None
     cancelled: int | None = None
 
@@ -166,16 +174,14 @@ def run_child(
                 raise SystemExit(128 + signum)
 
     with _controlling_tty(required=terminal_io) as tty:
-        # A shell can put multiple pipeline members in our group; leave its terminal there.
-        handoff = terminal_io or not _has_pipe()
+        # Both sides of a pipeline need access to the shell job's terminal.
+        shared_group = tty is not None and _has_pipe()
+        job_tty = None if shared_group else tty
         editor_tty = tty if terminal_io else None
 
         def interrupt(signum: int, frame: object) -> None:
             if cancel_on_sigint:
                 cancel(signum, frame)
-            elif tty is not None and not handoff and process is not None:
-                # The pipeline's group still receives terminal Ctrl-C, not the child.
-                _signal_group(process.pid, signum)
 
         with _child_signals(interrupt, cancel):
             try:
@@ -183,18 +189,18 @@ def run_child(
                     argv,
                     cwd=cwd,
                     env=child_env,
-                    process_group=0,
+                    process_group=-1 if shared_group else 0,
                     stdin=editor_tty,
                     stdout=editor_tty,
                     stderr=editor_tty,
                 )
                 if cancelled is not None:
                     raise SystemExit(128 + cancelled)
-                status = _wait_child(process, tty, handoff=handoff)
+                status = _wait_child(process, job_tty)
             finally:
                 child, process = process, None  # Do not interrupt shutdown on repeated signals.
                 if child is not None:
-                    _finish_child(child, tty, cancelled)
+                    _finish_child(child, job_tty, cancelled, shared_group=shared_group)
     return 128 - status if status < 0 else status
 
 
