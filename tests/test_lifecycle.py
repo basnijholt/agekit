@@ -19,6 +19,11 @@ if TYPE_CHECKING:
     from tests.support import Repo
 
 
+def _job_control_shell(script: str, *args: str, interactive: bool = False) -> list[str]:
+    # macOS /bin/sh (Bash 3.2) ignores CLI -m with -c.
+    return ["sh", "-ic" if interactive else "-c", f"set -m\n{script}", *args]
+
+
 def _kill_recorded_pid(path: Path) -> None:
     if path.exists() and (pid := path.read_text()):
         with contextlib.suppress(ProcessLookupError):
@@ -168,14 +173,15 @@ with open('/dev/tty') as tty:
     assert os.tcgetpgrp(tty.fileno()) == os.getpgrp()
 print('READER_DONE', flush=True)""",
     )
-    # Keep the shell in the foreground until the reader starts in the background.
-    script = 'agekit exec --identity "$1" -- reader &\nprintf %s "$!" > "$2"\nread -r _\nfg %1'
+    # Wait for the background job to stop before resuming it with fg.
+    # Bash 3.2 only notices stopped jobs in interactive mode.
+    script = 'agekit exec --identity "$1" -- reader &\nprintf %s "$!" > "$2"\nwait "$!"\nfg %1'
     try:
         result = terminal(
-            ["sh", "-m", "-c", script, "fixture", str(repo.key), str(runner_pid)],
+            _job_control_shell(script, "fixture", str(repo.key), str(runner_pid), interactive=True),
             repo.root,
             repo.paths,
-            action=(b"READER_READY", b"go\nfixture input\n"),
+            action=(b"READER_READY", b"fixture input\n"),
         )
     except BaseException:
         _kill_recorded_pid(reader_pid)
@@ -333,14 +339,9 @@ assert sys.stdin.readline() == 'producer finished\\n'""",
     )
     try:
         result = terminal(
-            [
-                "sh",
-                "-m",
-                "-c",
-                'agekit exec --identity "$1" -- producer | consumer',
-                "fixture",
-                str(repo.key),
-            ],
+            _job_control_shell(
+                'agekit exec --identity "$1" -- producer | consumer', "fixture", str(repo.key)
+            ),
             repo.root,
             repo.paths,
             action=(b"CONSUMER_READY", b"fixture input\n"),
@@ -360,7 +361,7 @@ def test_exec_pipeline_producer_can_read_terminal_stdin(repo: Repo) -> None:
         read -r line && printf "%s\\n" "$line"
     ' | consumer"""
     result = terminal(
-        ["sh", "-m", "-c", script, "fixture", str(repo.key)],
+        _job_control_shell(script, "fixture", str(repo.key)),
         repo.root,
         repo.paths,
         action=(b"PRODUCER_READY", b"fixture input\n"),
@@ -387,6 +388,6 @@ time.sleep(5)""",
     )
     script = """consumer() { read -r line && [ "$line" = 'producer stopped' ]; }
     agekit exec -- producer | consumer"""
-    result = terminal(["sh", "-m", "-c", script], repo.root, repo.paths)
+    result = terminal(_job_control_shell(script), repo.root, repo.paths)
     assert (result.code, result.prompts) == (0, 0), result.output
     assert not list(repo.runtime.iterdir())
