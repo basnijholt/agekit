@@ -114,7 +114,13 @@ def _finish_child(
                 _return_terminal(tty, process.pid)
 
 
-def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = None) -> int:
+def run_child(
+    argv: list[str],
+    cwd: Path,
+    child_env: dict[str, str] | None = None,
+    *,
+    cancel_on_sigint: bool = False,
+) -> int:
     """Supervise a command in its own process group without detaching its terminal."""
     process: subprocess.Popen[bytes] | None = None
     cancelled: int | None = None
@@ -127,7 +133,8 @@ def run_child(argv: list[str], cwd: Path, child_env: dict[str, str] | None = Non
                 raise SystemExit(128 + signum)
 
     with _controlling_tty() as tty:
-        handlers = {signal.SIGINT: signal.signal(signal.SIGINT, _ignore_interrupt)}
+        on_sigint = cancel if cancel_on_sigint else _ignore_interrupt
+        handlers = {signal.SIGINT: signal.signal(signal.SIGINT, on_sigint)}
         try:
             for sig in (signal.SIGTERM, signal.SIGHUP):
                 handlers[sig] = signal.signal(sig, cancel)

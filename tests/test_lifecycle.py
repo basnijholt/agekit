@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import select
 import signal
 import subprocess
 import time
@@ -172,4 +173,57 @@ time.sleep(10)""",
     )
     assert (result.code, result.prompts) == (143, 0), result.output
     assert shutdown.read_text() == str(int(signal.SIGTERM))
+    assert not list(repo.runtime.iterdir())
+
+
+def test_git_sigint_stops_git_before_session_cleanup_without_tty(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    repo.fake_op()
+    shutdown = repo.sandbox / "git-interrupted"
+    git = repo.sandbox / "bin/git"
+    real_git = git.resolve()
+    git.unlink()
+    # Run real Git, but report when it has started and observe signal delivery and key lifetime.
+    repo.script(
+        "git",
+        f"""import os, signal, subprocess, sys, time
+from pathlib import Path
+key = Path(os.environ['AGEKIT_TEXTCONV_KEY'])
+def stop(signum, frame):
+    time.sleep(0.1)
+    assert key.is_file()
+    Path({str(shutdown)!r}).touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGINT, stop)
+git = subprocess.Popen([{str(real_git)!r}, *sys.argv[1:]])
+print(os.getpgrp(), flush=True)
+raise SystemExit(git.wait())""",
+    )
+    with subprocess.Popen(  # noqa: S603
+        [str(repo.sandbox / "bin/agekit"), "git", "hash-object", "--stdin"],
+        cwd=repo.root,
+        env=repo.paths,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as process:
+        git_group = None
+        try:
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 5)[0], "Git did not start"
+            git_group = int(process.stdout.readline())
+            assert len(list(repo.runtime.iterdir())) == 1
+            # Leave stdin open: neither Git nor its wrapper can finish from EOF.
+            os.killpg(process.pid, signal.SIGINT)
+            assert process.wait(timeout=4) == 130
+            assert shutdown.exists()
+            assert select.select([process.stdout], [], [], 4)[0], "Git still holds stdout open"
+            assert process.stdout.read(1) == b""
+        except BaseException:
+            process.kill()
+            if git_group is not None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(git_group, signal.SIGKILL)
+            raise
     assert not list(repo.runtime.iterdir())

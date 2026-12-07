@@ -66,6 +66,7 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
         ],
         cwd,
         child_env,
+        cancel_on_sigint=True,
     )
 
 
