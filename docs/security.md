@@ -20,7 +20,7 @@ For multiple commands use `agekit exec -- …` or `agekit shell`. An authenticat
 
 ## Lifecycle and trust
 
-Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
+Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. SSH sessions also skip 1Password unless `op_over_ssh` is enabled. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
 
 Each generated session key goes in a `0700` directory with a `0600` file created exclusively and without following a symlink. `$XDG_RUNTIME_DIR` is preferred, with the platform temporary directory as fallback. Context exit, SIGINT unwinding, SIGTERM and SIGHUP trigger cleanup. Later sessions reap directories owned by the user whose recorded PID is dead. SIGKILL, system crashes, storage, swap, or backups are not secure-erasure scenarios. This is not protection from a compromised user account or machine.
 

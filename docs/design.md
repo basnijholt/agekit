@@ -31,7 +31,9 @@ Only public metadata enters the lockfile: version 1, a `files` map keyed by repo
 
 Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > `.agekit.toml` `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix` > local `secrets.toml` > root `secrets.toml`. Discovery does not look for TOML rules in intermediate ancestors or search above the Git root. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; paths configured in `.agekit.toml` are relative to the root.
 
-Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `op_over_ssh`, `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+
+SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password unless `op_over_ssh` is enabled via `--op-over-ssh`, `AGEKIT_OP_OVER_SSH=1`, or `.agekit.toml`. `no_op` and `no_input` still disable 1Password. `doctor` reports the SSH skip as a non-fatal warning when 1Password is installed and `no_op` is not set.
 
 ### TOML rules
 
@@ -58,7 +60,7 @@ Unused groups are validated without being expanded. For a file rule, agekit visi
 <!-- SECTION:trust:START -->
 ## Lifecycle and trust
 
-Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
+Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password returns the identity via a pipe in a detached process group with a bounded timeout. A successful but mismatched 1Password response is a hard error. `--no-input` suppresses that attempt entirely. SSH sessions also skip 1Password unless `op_over_ssh` is enabled. Passphrase operations require a controlling terminal and restore its settings on interruption. Caller-owned plaintext identities must be owner-only and are never removed by session cleanup.
 
 Each generated session key goes in a `0700` directory with a `0600` file created exclusively and without following a symlink. `$XDG_RUNTIME_DIR` is preferred, with the platform temporary directory as fallback. Context exit, SIGINT unwinding, SIGTERM and SIGHUP trigger cleanup. Later sessions reap directories owned by the user whose recorded PID is dead. SIGKILL, system crashes, storage, swap, or backups are not secure-erasure scenarios. This is not protection from a compromised user account or machine.
 

@@ -17,7 +17,7 @@ from .manifest import ciphertext_digest, fingerprints, load_manifest
 from .output import CheckFinding, Result
 from .recipients import parse_recipient
 from .rules import evaluate_rules, is_toml_rules, nix_command
-from .session import KeySession
+from .session import KeySession, op_skipped_for_ssh
 
 if TYPE_CHECKING:
     from .config import RepoConfig
@@ -250,12 +250,11 @@ def doctor(config: "RepoConfig") -> Result:
     for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
         try:
             probe()
+            tools[name] = True
         except AgekitError as exc:
             if name != "nix" or needs_nix:
                 errors.append(CheckFinding(exc.code, exc.message))
             tools[name] = False
-        else:
-            tools[name] = True
     rules = {}
     if not needs_nix or tools["nix"]:
         try:
@@ -270,6 +269,13 @@ def doctor(config: "RepoConfig") -> Result:
     warnings = errors.copy()
     if not tools["op"]:
         warnings.append(CheckFinding("optional_op", "1Password CLI is not installed (optional)."))
+    elif not config.no_op and op_skipped_for_ssh(config):
+        warnings.append(
+            CheckFinding(
+                "op_skipped_ssh",
+                "1Password CLI is skipped in an SSH session (use --op-over-ssh to allow).",
+            )
+        )
     error = None
     if errors:
         exit_code = (

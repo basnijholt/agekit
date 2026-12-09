@@ -21,6 +21,7 @@ _FLAGS = {
     "--json",
     "--no-input",
     "--no-op",
+    "--op-over-ssh",
     "--write-lock",
     "--skip-empty-recipients",
     "--help",
@@ -57,6 +58,7 @@ def _globals() -> _Parser:
         ("--json", "emit one versioned JSON result"),
         ("--no-input", "never attempt interactive authentication"),
         ("--no-op", "do not use the 1Password CLI"),
+        ("--op-over-ssh", "allow the 1Password CLI during SSH sessions"),
         ("--write-lock", "enable the optional ciphertext drift manifest"),
         ("--skip-empty-recipients", "skip blank recipient entries on writes"),
     ):

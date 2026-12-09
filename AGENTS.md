@@ -40,6 +40,8 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L143) |
 | Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L30) |
 | No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L166) |
+| SSH connections default to one passphrase prompt instead of 1Password; overrides follow CLI > environment > TOML, and `--no-op` still wins. | [`test_exec_1password_defaults_to_local_only`](tests/test_sessions.py#L343), [`test_exec_ssh_1password_override_precedence`](tests/test_sessions.py#L366) |
+| Init skips 1Password over SSH unless explicitly allowed. | [`test_init_ssh_1password_policy`](tests/test_sessions.py#L390) |
 | A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L191) |
 | Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L222) |
 | Decrypt file output refuses to clobber anything or write plaintext to an unwritten rule target. | [`test_decrypt_file_output_is_no_clobber_and_not_a_managed_path`](tests/test_sessions.py#L248) |
@@ -51,6 +53,7 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 | Check authenticates every existing file without revealing content and distinguishes check from authentication errors. | [`test_check_json_authenticates_every_file_without_printing_plaintext`](tests/test_checks.py#L145) |
 | Doctor catches empty and malformed recipient files, bad backups, attributes, caching, and incompatible or absent age. | [`test_doctor_json_catches_empty_recipients_git_config_and_bad_backup`](tests/test_checks.py#L170) |
 | Doctor checks Git's effective diff driver per rule, including nested rules and attribute overrides. | [`test_doctor_checks_effective_diff_attributes_for_each_rule`](tests/test_checks.py#L203) |
+| Doctor distinguishes missing 1Password from SSH suppression and reports both as non-fatal warnings. | [`test_doctor_ssh_1password_warning_is_nonfatal`](tests/test_checks.py#L298) |
 | Human output respects TTY and NO_COLOR. | [`test_color_follows_tty_and_no_color`](tests/test_checks.py#L225) |
 | Rules use documented discovery precedence and do not search above the Git root; the launcher uses caller cwd. | [`test_rules_discovery_precedence_and_launcher_outside_checkout`](tests/test_config.py#L16) |
 | Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |

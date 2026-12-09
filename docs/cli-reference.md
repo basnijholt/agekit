@@ -51,8 +51,8 @@ This page shows the output of `agekit --help` and the help for each subcommand, 
 usage: agekit [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
               [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
               [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-              [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-              [--version]
+              [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+              [--skip-empty-recipients] [--version]
               {init,edit,set,rekey,decrypt,status,list,check,verify,doctor,diff,git,exec,shell} ...
 
 Unlock once. Manage post-quantum agenix secrets with age and Git.
@@ -93,6 +93,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -107,8 +108,8 @@ Examples: agekit status --json · agekit set app/token --stdin · agekit edit a 
 usage: agekit init [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                    [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                    [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                   [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                   [--name NAME] [--yes] [--dry-run]
+                   [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                   [--skip-empty-recipients] [--name NAME] [--yes] [--dry-run]
                    [EXISTING_KEY]
 
 Generate or import a PQ identity and create its passphrase backup.
@@ -132,6 +133,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -149,8 +151,8 @@ Examples: agekit init --name laptop · agekit init ./existing.key --no-op
 usage: agekit edit [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                    [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                    [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                   [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                   [--no-diff] [--dry-run]
+                   [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                   [--skip-empty-recipients] [--no-diff] [--dry-run]
                    NAME [NAME ...]
 
 Edit one or more secrets after a single unlock.
@@ -174,6 +176,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -189,9 +192,9 @@ Examples: agekit edit pypi/pypirc app/token
 usage: agekit set [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                   [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                   [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                  [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                  (--from-file PATH | --stdin | --entry NAME=PATH | --batch-json {-})
-                  [--dry-run]
+                  [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                  [--skip-empty-recipients] (--from-file PATH | --stdin |
+                  --entry NAME=PATH | --batch-json {-}) [--dry-run]
                   [NAME]
 
 Encrypt secrets without unlocking an identity.
@@ -215,6 +218,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -234,8 +238,8 @@ agekit set --batch-json -
 usage: agekit rekey [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                     [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                     [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                    [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                    [--all | --stale-only] [--dry-run]
+                    [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                    [--skip-empty-recipients] [--all | --stale-only] [--dry-run]
                     [NAME ...]
 
 Re-encrypt existing secrets to their current rules after one unlock.
@@ -259,6 +263,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -275,8 +280,8 @@ Examples: agekit rekey --all · agekit rekey --stale-only · agekit rekey app/to
 usage: agekit decrypt [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                       [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                       [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                      [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                      (--stdout | -o FILE)
+                      [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                      [--skip-empty-recipients] (--stdout | -o FILE)
                       NAME
 
 Decrypt one secret to an explicit destination.
@@ -300,6 +305,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -315,8 +321,8 @@ Examples: agekit decrypt app/token -o ./token · agekit decrypt app/token --stdo
 usage: agekit status [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                      [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                      [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                     [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                     [--strict]
+                     [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                     [--skip-empty-recipients] [--strict]
 
 Inspect ciphertext shape and optional lockfile without unlocking.
 
@@ -336,6 +342,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -350,8 +357,8 @@ Examples: agekit status --json
 usage: agekit status [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                      [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                      [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                     [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                     [--strict]
+                     [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                     [--skip-empty-recipients] [--strict]
 
 Inspect ciphertext shape and optional lockfile without unlocking.
 
@@ -371,6 +378,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -385,8 +393,8 @@ Examples: agekit status --json
 usage: agekit check [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                     [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                     [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                    [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                    [--strict]
+                    [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                    [--skip-empty-recipients] [--strict]
 
 Inspect and authenticate every existing rule file after one unlock.
 
@@ -406,6 +414,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -420,8 +429,8 @@ Examples: agekit check --strict --identity ./test.key
 usage: agekit check [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                     [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                     [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                    [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
-                    [--strict]
+                    [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                    [--skip-empty-recipients] [--strict]
 
 Inspect and authenticate every existing rule file after one unlock.
 
@@ -441,6 +450,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -455,7 +465,8 @@ Examples: agekit check --strict --identity ./test.key
 usage: agekit doctor [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                      [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                      [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                     [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
+                     [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                     [--skip-empty-recipients]
 
 Check tools, Git settings, rules, recipients and backup headers.
 
@@ -475,6 +486,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -488,7 +500,8 @@ Examples: agekit doctor --json
 usage: agekit diff [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                    [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                    [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                   [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
+                   [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                   [--skip-empty-recipients]
 
 Show decrypted Git diffs with no persistent textconv cache.
 
@@ -508,6 +521,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -521,7 +535,8 @@ Examples: agekit diff --cached -- secrets/app.age
 usage: agekit git [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                   [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                   [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                  [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
+                  [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                  [--skip-empty-recipients]
 
 Run Git with a session-local decrypted diff driver.
 
@@ -541,6 +556,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -554,7 +570,8 @@ Examples: agekit git log -p -- secrets/app.age
 usage: agekit exec [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                    [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                    [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                   [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
+                   [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                   [--skip-empty-recipients]
 
 Run a command with an unlocked identity for its lifetime.
 
@@ -574,6 +591,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
@@ -587,7 +605,8 @@ Examples: agekit exec -- sh -c 'agekit diff && agekit check'
 usage: agekit shell [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                     [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                     [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
-                    [--no-input] [--no-op] [--write-lock] [--skip-empty-recipients]
+                    [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
+                    [--skip-empty-recipients]
 
 Open a shell holding an unlocked identity until exit.
 
@@ -607,6 +626,7 @@ options:
   --json                emit one versioned JSON result
   --no-input            never attempt interactive authentication
   --no-op               do not use the 1Password CLI
+  --op-over-ssh         allow the 1Password CLI during SSH sessions
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes

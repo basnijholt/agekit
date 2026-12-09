@@ -20,6 +20,8 @@ icon: lucide/settings
 
 A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<name>.txt` pair requires no config. Otherwise, configure `recipient` and `locked_key` in `.agekit.toml`. Explicit identity wins over 1Password, which wins over the passphrase backup. `--repo` starts discovery from a directory other than cwd. See [configuration and trust boundaries](design.md#configuration).
 
+SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password by default. Allow it with `--op-over-ssh`, `AGEKIT_OP_OVER_SSH=1`, or `op_over_ssh = true` in `.agekit.toml`. `--no-op` still wins.
+
 - **`shape_ok`** means stanza count, type, and armor match. Native age recipients are anonymous in the header.
 - **`ok`** adds a matching ciphertext digest and recipient fingerprints recorded at write time. Opt in with `--write-lock` or `lockfile = true`; an existing `agekit.lock.json` stays active. No plaintext hashes are recorded.
 - **`check`** also authenticates every existing rule file with the session key. It cannot prove that every other listed recipient can decrypt.
@@ -30,7 +32,9 @@ A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<na
 
 Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > `.agekit.toml` `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix` > local `secrets.toml` > root `secrets.toml`. Discovery does not look for TOML rules in intermediate ancestors or search above the Git root. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; paths configured in `.agekit.toml` are relative to the root.
 
-Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `op_over_ssh`, `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+
+SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password unless `op_over_ssh` is enabled via `--op-over-ssh`, `AGEKIT_OP_OVER_SSH=1`, or `.agekit.toml`. `no_op` and `no_input` still disable 1Password. `doctor` reports the SSH skip as a non-fatal warning when 1Password is installed and `no_op` is not set.
 
 ### TOML rules
 

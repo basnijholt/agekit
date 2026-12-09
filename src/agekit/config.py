@@ -26,6 +26,7 @@ class RepoConfig:
     name: str = "personal"
     op_document: str = "age-pq-key"
     op_timeout: float = 30
+    op_over_ssh: bool = False
     no_op: bool = False
     no_input: bool = False
     write_lock: bool = False
@@ -202,6 +203,7 @@ def load_config(args: "Namespace") -> RepoConfig:
         name=name,
         op_document=_text(option("op_document", default="age-pq-key")) or "age-pq-key",
         op_timeout=timeout,
+        op_over_ssh=_boolean(option("op_over_ssh", default=False)),
         no_op=_boolean(option("no_op", default=False)),
         no_input=_boolean(option("no_input", default=False)),
         write_lock=_boolean(option("write_lock", default=False))

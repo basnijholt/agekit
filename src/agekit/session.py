@@ -63,6 +63,19 @@ def _reap(root: Path) -> None:
                 continue
 
 
+def op_skipped_for_ssh(config: RepoConfig) -> bool:
+    """Check whether an SSH session suppresses 1Password by default."""
+    return bool(os.getenv("SSH_CONNECTION") or os.getenv("SSH_TTY")) and not config.op_over_ssh
+
+
+def op_enabled(config: RepoConfig) -> bool:
+    """Check whether the 1Password CLI is allowed and installed."""
+    return (
+        not (config.no_op or config.no_input or op_skipped_for_ssh(config))
+        and shutil.which("op") is not None
+    )
+
+
 def _from_op(document: str, timeout: float) -> bytes | None:
     with subprocess.Popen(  # noqa: S603
         ["op", "document", "get", document],  # noqa: S607
@@ -177,7 +190,7 @@ class KeySession:
                 )
             age.require_age()
             return path
-        if not (config.no_op or config.no_input) and shutil.which("op"):
+        if op_enabled(config):
             try:
                 data = _from_op(config.op_document, config.op_timeout)
             except (OSError, subprocess.TimeoutExpired):

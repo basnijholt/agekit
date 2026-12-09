@@ -337,3 +337,68 @@ def test_textconv_never_uses_ambient_identity_or_op(repo: Repo) -> None:
     repo.paths["AGEKIT_TEXTCONV_KEY"] = str(repo.key)
     assert repo.cli("_textconv", str(path)).stdout == b"fixture payload"
     assert not calls.exists()
+
+
+@pytest.mark.parametrize("ssh_var", [None, "SSH_CONNECTION", "SSH_TTY"])
+def test_exec_1password_defaults_to_local_only(repo: Repo, ssh_var: str | None) -> None:
+    repo.backup()
+    calls = repo.fake_op()
+    if ssh_var is not None:
+        repo.paths[ssh_var] = "fixture"
+    result = repo.tty("exec", "--", "sh", "-c", "true")
+    assert (result.code, result.prompts) == (0, int(ssh_var is not None)), result.output
+    assert calls.exists() is (ssh_var is None)
+
+
+@pytest.mark.parametrize(
+    ("flags", "op_env", "toml_override", "uses_op"),
+    [
+        pytest.param(("--op-over-ssh",), None, False, True, id="cli"),
+        pytest.param((), "1", False, True, id="environment"),
+        pytest.param((), None, True, True, id="toml"),
+        pytest.param((), "0", True, False, id="environment-over-toml"),
+        pytest.param(("--op-over-ssh",), "0", False, True, id="cli-over-env"),
+        pytest.param(("--no-op", "--op-over-ssh"), None, False, False, id="no-op-over-cli"),
+        pytest.param(("--no-op",), "1", False, False, id="no-op-over-env"),
+        pytest.param(("--no-op",), None, True, False, id="no-op-over-toml"),
+    ],
+)
+def test_exec_ssh_1password_override_precedence(
+    repo: Repo,
+    flags: tuple[str, ...],
+    op_env: str | None,
+    *,
+    toml_override: bool,
+    uses_op: bool,
+) -> None:
+    repo.backup()
+    calls = repo.fake_op()
+    repo.paths["SSH_CONNECTION"] = "fixture"
+    if op_env is not None:
+        repo.paths["AGEKIT_OP_OVER_SSH"] = op_env
+    if toml_override:
+        (repo.root / ".agekit.toml").write_text("op_over_ssh = true\n")
+    result = repo.tty(*flags, "exec", "--", "sh", "-c", 'test "$AGEKIT_SESSION" = 1')
+    assert (result.code, result.prompts) == (0, 0 if uses_op else 1), result.output
+    if uses_op:
+        assert calls.read_text() == "get\n"
+    else:
+        assert not calls.exists()
+
+
+@pytest.mark.parametrize("override", [False, True], ids=["default-skip", "cli-override"])
+def test_init_ssh_1password_policy(repo: Repo, *, override: bool) -> None:
+    calls = repo.sandbox / "op-calls"
+    repo.script(
+        "op",
+        f"""import sys
+from pathlib import Path
+assert sys.argv[1:3] == ['document', 'create']
+Path({str(calls)!r}).touch()""",
+    )
+    repo.paths["SSH_CONNECTION"] = "fixture"
+    flags = ("--op-over-ssh",) if override else ()
+    result = repo.tty("init", str(repo.key), "--json", *flags)
+    assert (result.code, result.prompts) == (0, 2), result.output
+    assert b'"op_document": ' + (b"true" if override else b"false") in result.output
+    assert calls.exists() is override

@@ -107,6 +107,8 @@ Structured commands emit one versioned JSON envelope on stdout. Exit codes: **0*
 
 A unique `keys/<name>-pq.key.age` (or `keys/<name>.key.age`) and `recipients/<name>.txt` pair requires no config. Otherwise, configure `recipient` and `locked_key` in `.agekit.toml`. Explicit identity wins over 1Password, which wins over the passphrase backup. `--repo` starts discovery from a directory other than cwd. See [configuration and trust boundaries](docs/design.md#configuration).
 
+SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password by default. Allow it with `--op-over-ssh`, `AGEKIT_OP_OVER_SSH=1`, or `op_over_ssh = true` in `.agekit.toml`. `--no-op` still wins.
+
 - **`shape_ok`** means stanza count, type, and armor match. Native age recipients are anonymous in the header.
 - **`ok`** adds a matching ciphertext digest and recipient fingerprints recorded at write time. Opt in with `--write-lock` or `lockfile = true`; an existing `agekit.lock.json` stays active. No plaintext hashes are recorded.
 - **`check`** also authenticates every existing rule file with the session key. It cannot prove that every other listed recipient can decrypt.

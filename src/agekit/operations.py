@@ -1,7 +1,6 @@
 """Compose the smaller adapters into agenix read, write, and session commands."""
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +25,7 @@ from .input import read_sources
 from .manifest import load_manifest
 from .output import CheckFinding, Result
 from .rules import evaluate_rules, select_rules
-from .session import KeySession
+from .session import KeySession, op_enabled
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -229,7 +228,7 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
             "Recipient or locked key already exists; use --yes to replace.",
             ExitCode.USAGE,
         )
-    use_op = not (config.no_op or config.no_input) and shutil.which("op") is not None
+    use_op = op_enabled(config)
     names = [str(path.relative_to(config.root)) for path in paths]
     if not args.dry_run:
         age.require_tty(no_input=config.no_input)

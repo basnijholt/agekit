@@ -282,3 +282,48 @@ def test_undersized_rsa_recipient_fails_doctor_and_write_preflight(repo: Repo) -
     }
     envelope(repo.cli("set", "a", "--stdin", "--json", data=b"fixture"), "set", 3)
     assert not (repo.root / "a.age").exists()
+
+
+@pytest.mark.parametrize(
+    ("ssh_var", "flags", "op_installed", "warning"),
+    [
+        pytest.param("SSH_CONNECTION", (), True, "op_skipped_ssh", id="ssh-connection"),
+        pytest.param("SSH_TTY", (), True, "op_skipped_ssh", id="ssh-tty"),
+        pytest.param("SSH_CONNECTION", ("--op-over-ssh",), True, None, id="override"),
+        pytest.param("SSH_CONNECTION", ("--no-op",), True, None, id="no-op"),
+        pytest.param(None, (), True, None, id="local"),
+        pytest.param("SSH_CONNECTION", (), False, "optional_op", id="missing-op"),
+    ],
+)
+def test_doctor_ssh_1password_warning_is_nonfatal(
+    repo: Repo,
+    ssh_var: str | None,
+    flags: tuple[str, ...],
+    warning: str | None,
+    *,
+    op_installed: bool,
+) -> None:
+    repo.rules({})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    calls = repo.fake_op()
+    if not op_installed:
+        (repo.sandbox / "bin/op").unlink()
+    if ssh_var is not None:
+        repo.paths[ssh_var] = "fixture"
+    result = repo.cli("doctor", "--json", *flags)
+    tools = cast("dict[str, bool]", envelope(result, "doctor", 0)["tools"])
+    assert tools["op"] is op_installed
+    warnings = [w["code"] for w in json.loads(result.stdout)["warnings"]]
+    assert warnings == ([warning] if warning else [])
+    text = repo.cli("doctor", *flags)
+    assert text.returncode == 0, text.stderr
+    if warning == "op_skipped_ssh":
+        assert b"SSH session" in text.stderr
+        assert b"--op-over-ssh" in text.stderr
+    elif warning == "optional_op":
+        assert b"not installed" in text.stderr
+        assert b"SSH session" not in text.stderr
+    else:
+        assert text.stderr == b""
+    assert not calls.exists()
