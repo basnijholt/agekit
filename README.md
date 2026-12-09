@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://basnijholt.github.io/agesecrets/">Documentation</a> ·
   <a href="https://github.com/basnijholt/agesecrets/actions/workflows/ci.yml"><img src="https://github.com/basnijholt/agesecrets/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/agesecrets/"><img src="https://img.shields.io/pypi/v/agesecrets" alt="PyPI"></a>
 </p>
 
 <!-- SECTION:intro:START -->
@@ -20,7 +21,7 @@ agesecrets manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the 
 <!-- SECTION:quickstart:START -->
 ## 30-second start
 
-From a trusted Git checkout, run the installed `agesecrets` command, or use `scripts/agesecrets` from a local agesecrets checkout (requires `uv`). To install locally: `uv tool install /path/to/agesecrets`.
+Install from PyPI with `uv tool install agesecrets`, or run `scripts/agesecrets` from a local agesecrets checkout (requires `uv`). Then, from a trusted Git checkout:
 
 ```sh
 agesecrets init --no-op           # Pick and confirm a passphrase.
