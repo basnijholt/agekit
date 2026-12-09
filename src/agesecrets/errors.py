@@ -4,7 +4,7 @@ from enum import IntEnum
 
 
 class ExitCode(IntEnum):
-    """Exit codes for agekit commands."""
+    """Exit codes for agesecrets commands."""
 
     SUCCESS = 0
     RUNTIME = 1
@@ -15,7 +15,7 @@ class ExitCode(IntEnum):
     INTERRUPTED = 130
 
 
-class AgekitError(Exception):
+class AgesecretsError(Exception):
     """An error whose fields are safe to report to the user."""
 
     def __init__(

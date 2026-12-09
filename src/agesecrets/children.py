@@ -10,7 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -43,7 +43,7 @@ def _controlling_tty(*, required: bool) -> "Generator[int | None, None, None]":
         tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
         if required:
-            raise AgekitError(
+            raise AgesecretsError(
                 "input_required", "The editor needs a controlling terminal.", ExitCode.AUTH
             ) from None
         yield None
@@ -211,7 +211,7 @@ def run_editor(path: Path, cwd: Path) -> int:
         if not command:
             raise ValueError
     except ValueError:
-        raise AgekitError(
+        raise AgesecretsError(
             "invalid_editor", "VISUAL or EDITOR is not a valid command.", ExitCode.USAGE
         ) from None
     if Path(command[0]).name in {"vi", "vim", "nvim"}:

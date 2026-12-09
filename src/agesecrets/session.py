@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 from . import age
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .files import private_file
 from .recipients import parse_recipient
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .rules import Rule
 
 _SIGNALS = (signal.SIGTERM, signal.SIGHUP)
-_PREFIX = "agekit-session-"
+_PREFIX = "agesecrets-session-"
 _PRIVATE_DIR_MODE = 0o700
 
 
@@ -149,11 +149,11 @@ class KeySession:
                 else {r.text for rule in self._rules.values() for r in rule.recipients}
             )
         except (OSError, ValueError):
-            raise AgekitError(
+            raise AgesecretsError(
                 "invalid_recipient", "Cannot read the personal recipient.", ExitCode.AUTH
             ) from None
         if age.public_key(path) not in expected:
-            raise AgekitError(
+            raise AgesecretsError(
                 "identity_mismatch",
                 "Identity does not match the expected recipient.",
                 ExitCode.AUTH,
@@ -162,7 +162,7 @@ class KeySession:
     def _unlock_file(self, path: Path) -> Path:
         age.require_tty(no_input=self._config.no_input)
         if not path.is_file():
-            raise AgekitError(
+            raise AgesecretsError(
                 "missing_identity", "Encrypted identity file does not exist.", ExitCode.AUTH
             )
         age.require_age()
@@ -179,11 +179,11 @@ class KeySession:
             try:
                 info = path.stat()
             except OSError:
-                raise AgekitError(
+                raise AgesecretsError(
                     "missing_identity", "Identity file does not exist.", ExitCode.AUTH
                 ) from None
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise AgekitError(
+                raise AgesecretsError(
                     "identity_permissions",
                     "Plaintext identity must be an owner-only regular file.",
                     ExitCode.AUTH,
@@ -202,7 +202,7 @@ class KeySession:
                     stream.write(data)
                 return dest
         if config.locked_key is None:
-            raise AgekitError(
+            raise AgesecretsError(
                 "missing_identity",
                 "No usable identity found.",
                 ExitCode.AUTH,

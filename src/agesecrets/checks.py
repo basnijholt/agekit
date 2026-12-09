@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from . import age
 from .config import safe_path
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .gitdiff import require_git
 from .header import read_header
 from .manifest import ciphertext_digest, fingerprints, load_manifest
@@ -128,10 +128,12 @@ def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result
                                 )
                             )
                             failure = True
-            except AgekitError as exc:
+            except AgesecretsError as exc:
                 error = exc
     if error is None and (decrypt or strict) and failure:
-        error = AgekitError("check_failed", "Repository did not pass verification.", ExitCode.CHECK)
+        error = AgesecretsError(
+            "check_failed", "Repository did not pass verification.", ExitCode.CHECK
+        )
     lines = [f"{s.status:10} {s.name}" for s in files]
     if any(s.status == "shape_ok" for s in files):
         lines.append("shape_ok checks shape only; age recipients can be anonymous.")
@@ -148,7 +150,7 @@ def _attribute_findings(config: "RepoConfig", rules: "dict[str, Rule]") -> list[
         os.fsencode(os.path.relpath(rule.path, config.root)): rule.name for rule in rules.values()
     }
     if not paths:
-        paths = {b"agekit-doctor.age": None}  # Check for a default driver in an empty repo.
+        paths = {b"agesecrets-doctor.age": None}  # Check for a default driver in an empty repo.
     result = subprocess.run(
         ["git", "check-attr", "-z", "--stdin", "diff"],  # noqa: S607
         cwd=config.root,
@@ -209,7 +211,7 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
                 warnings.append(CheckFinding("empty_recipient", "Recipient file is empty.", name))
                 continue
             kinds.add(parse_recipient(value).kind)
-        except (AgekitError, OSError, ValueError):
+        except (AgesecretsError, OSError, ValueError):
             warnings.append(
                 CheckFinding(
                     "invalid_recipient",
@@ -234,7 +236,7 @@ def _backup_findings(config: "RepoConfig") -> list[CheckFinding]:
             safe_path(config.root, path.relative_to(config.root).as_posix())
             if not path.is_file() or read_header(path).stanza_types != ("scrypt",):
                 raise ValueError
-        except (AgekitError, OSError, ValueError):
+        except (AgesecretsError, OSError, ValueError):
             findings.append(
                 CheckFinding("invalid_backup", "Locked key is not a valid passphrase backup.")
             )
@@ -251,7 +253,7 @@ def doctor(config: "RepoConfig") -> Result:
         try:
             probe()
             tools[name] = True
-        except AgekitError as exc:
+        except AgesecretsError as exc:
             if name != "nix" or needs_nix:
                 errors.append(CheckFinding(exc.code, exc.message))
             tools[name] = False
@@ -260,7 +262,7 @@ def doctor(config: "RepoConfig") -> Result:
         try:
             rules = evaluate_rules(config)
             errors.extend(_rule_findings(rules))
-        except AgekitError as exc:
+        except AgesecretsError as exc:
             errors.append(CheckFinding(exc.code, exc.message))
     if tools["git"]:
         errors.extend(_git_findings(config, rules))
@@ -283,7 +285,7 @@ def doctor(config: "RepoConfig") -> Result:
             if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
             else ExitCode.CHECK
         )
-        error = AgekitError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+        error = AgesecretsError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
     return Result(
         {"tools": tools}, tuple(warnings), () if error else ("Environment checks passed.",), error
     )

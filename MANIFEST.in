@@ -1,5 +1,5 @@
 include AGENTS.md uv.lock zensical.toml
 include assets/logo.svg
-include scripts/agekit
+include scripts/agesecrets
 recursive-include docs *.md *.svg
 recursive-include tests *.py

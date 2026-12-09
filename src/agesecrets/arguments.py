@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Never
 
 from . import __version__
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 _PASSTHROUGH = {"diff", "git", "exec"}
 _VALUES = {
@@ -34,11 +34,11 @@ _STRUCTURED = {"init", "edit", "set", "rekey", "status", "check", "doctor"}
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:  # noqa: ARG002
         # Argument parser diagnostics can quote arbitrary argv (including secrets).
-        raise AgekitError(
+        raise AgesecretsError(
             "arguments",
             "Invalid command arguments.",
             ExitCode.USAGE,
-            "See agekit --help or agekit COMMAND --help.",
+            "See agesecrets --help or agesecrets COMMAND --help.",
         )
 
 
@@ -69,11 +69,14 @@ def _globals() -> _Parser:
 def _parser() -> argparse.ArgumentParser:
     common = _globals()
     parser = _Parser(
-        prog="agekit",
+        prog="agesecrets",
         parents=[common],
         allow_abbrev=False,
         description="Unlock once. Manage post-quantum agenix secrets with age and Git.",
-        epilog="Examples: agekit status --json · agekit set app/token --stdin · agekit edit a b",
+        epilog=(
+            "Examples: agesecrets status --json · agesecrets set app/token --stdin · "
+            "agesecrets edit a b"
+        ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
@@ -92,7 +95,7 @@ def _parser() -> argparse.ArgumentParser:
     init = sub(
         "init",
         "Generate or import a PQ identity and create its passphrase backup.",
-        "agekit init --name laptop · agekit init ./existing.key --no-op",
+        "agesecrets init --name laptop · agesecrets init ./existing.key --no-op",
     )
     init.add_argument("existing", nargs="?", type=Path, metavar="EXISTING_KEY")
     init.add_argument(
@@ -105,7 +108,7 @@ def _parser() -> argparse.ArgumentParser:
     edit = sub(
         "edit",
         "Edit one or more secrets after a single unlock.",
-        "agekit edit pypi/pypirc app/token",
+        "agesecrets edit pypi/pypirc app/token",
     )
     edit.add_argument("names", nargs="+", metavar="NAME")
     edit.add_argument("--no-diff", action="store_true", help="do not show the decrypted changes")
@@ -113,8 +116,8 @@ def _parser() -> argparse.ArgumentParser:
     writer = sub(
         "set",
         "Encrypt secrets without unlocking an identity.",
-        "agekit set app/token --stdin · agekit set --entry a=./a --entry b=./b "
-        "· agekit set --batch-json -",
+        "agesecrets set app/token --stdin · agesecrets set --entry a=./a --entry b=./b "
+        "· agesecrets set --batch-json -",
     )
     writer.add_argument("target", nargs="?", metavar="NAME")
     sources = writer.add_mutually_exclusive_group(required=True)
@@ -132,7 +135,7 @@ def _parser() -> argparse.ArgumentParser:
     rekey = sub(
         "rekey",
         "Re-encrypt existing secrets to their current rules after one unlock.",
-        "agekit rekey --all · agekit rekey --stale-only · agekit rekey app/token",
+        "agesecrets rekey --all · agesecrets rekey --stale-only · agesecrets rekey app/token",
     )
     rekey.add_argument("names", nargs="*", metavar="NAME")
     mode = rekey.add_mutually_exclusive_group()
@@ -149,7 +152,7 @@ def _parser() -> argparse.ArgumentParser:
     decrypt = sub(
         "decrypt",
         "Decrypt one secret to an explicit destination.",
-        "agekit decrypt app/token -o ./token · agekit decrypt app/token --stdout",
+        "agesecrets decrypt app/token -o ./token · agesecrets decrypt app/token --stdout",
     )
     decrypt.add_argument("target", metavar="NAME")
     destination = decrypt.add_mutually_exclusive_group(required=True)
@@ -161,13 +164,13 @@ def _parser() -> argparse.ArgumentParser:
     status = sub(
         "status",
         "Inspect ciphertext shape and optional lockfile without unlocking.",
-        "agekit status --json",
+        "agesecrets status --json",
         "list",
     )
     check = sub(
         "check",
         "Inspect and authenticate every existing rule file after one unlock.",
-        "agekit check --strict --identity ./test.key",
+        "agesecrets check --strict --identity ./test.key",
         "verify",
     )
     for item in (status, check):
@@ -177,31 +180,33 @@ def _parser() -> argparse.ArgumentParser:
     sub(
         "doctor",
         "Check tools, Git settings, rules, recipients and backup headers.",
-        "agekit doctor --json",
+        "agesecrets doctor --json",
     )
     sub(
         "diff",
         "Show decrypted Git diffs with no persistent textconv cache.",
-        "agekit diff --cached -- secrets/app.age",
+        "agesecrets diff --cached -- secrets/app.age",
     )
     sub(
         "git",
         "Run Git with a session-local decrypted diff driver.",
-        "agekit git log -p -- secrets/app.age",
+        "agesecrets git log -p -- secrets/app.age",
     )
     sub(
         "exec",
         "Run a command with an unlocked identity for its lifetime.",
-        "agekit exec -- sh -c 'agekit diff && agekit check'",
+        "agesecrets exec -- sh -c 'agesecrets diff && agesecrets check'",
     )
-    sub("shell", "Open a shell holding an unlocked identity until exit.", "agekit shell --no-op")
+    sub(
+        "shell", "Open a shell holding an unlocked identity until exit.", "agesecrets shell --no-op"
+    )
     return parser
 
 
 def split_argv(argv: list[str]) -> tuple[list[str], list[str], str]:
     """Separate passthrough tails without mistaking global option values for commands."""
     index = 0
-    command = "agekit"
+    command = "agesecrets"
     while index < len(argv):
         arg = argv[index]
         flag, sep, _ = arg.partition("=")
@@ -209,13 +214,13 @@ def split_argv(argv: list[str]) -> tuple[list[str], list[str], str]:
             index += 1 if sep else 2
         elif flag in _FLAGS:
             index += 1
-        elif command == "agekit":
+        elif command == "agesecrets":
             command = _ALIASES.get(arg, arg)
             if arg in _PASSTHROUGH:
                 index += 1
             else:
                 if command not in _STRUCTURED | {"decrypt", "shell"}:
-                    command = "agekit"
+                    command = "agesecrets"
                 return argv, [], command
         else:
             break
@@ -223,19 +228,21 @@ def split_argv(argv: list[str]) -> tuple[list[str], list[str], str]:
 
 
 def parse_args(prefix: list[str], child: list[str]) -> argparse.Namespace:
-    """Parse agekit's own arguments and preserve the chosen child's argv."""
+    """Parse agesecrets's own arguments and preserve the chosen child's argv."""
     args = _parser().parse_args(prefix)
     args.command = _ALIASES.get(args.command, args.command)
     args.json = getattr(args, "json", False)
     if args.command in {"decrypt", "diff", "git", "exec", "shell"} and args.json:
-        raise AgekitError(
+        raise AgesecretsError(
             "json_stream",
             "This command writes an unstructured stream and does not support --json.",
             ExitCode.USAGE,
         )
     if args.command == "exec":
         if child[:1] != ["--"] or not child[1:]:
-            raise AgekitError("arguments", "Use agekit exec -- CMD [ARGS...].", ExitCode.USAGE)
+            raise AgesecretsError(
+                "arguments", "Use agesecrets exec -- CMD [ARGS...].", ExitCode.USAGE
+            )
         child = child[1:]
     args.child = child
     return args

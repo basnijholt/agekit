@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -50,7 +50,7 @@ def relative_path(value: str) -> Path:
         or not value.isprintable()
         or "\\" in value
     ):
-        raise AgekitError(
+        raise AgesecretsError(
             "unsafe_path", "Expected a safe relative repository path.", ExitCode.USAGE
         )
     return relative
@@ -62,7 +62,7 @@ def safe_path(base: Path, value: str) -> Path:
     for part in relative_path(value).parts:
         result /= part
         if result.is_symlink():
-            raise AgekitError(
+            raise AgesecretsError(
                 "unsafe_path", "Repository paths cannot use symlinks.", ExitCode.USAGE
             )
     return result
@@ -130,7 +130,7 @@ def _text(value: object) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or not value or not value.isprintable():
-        raise AgekitError("config", "Expected a nonempty text setting.", ExitCode.USAGE)
+        raise AgesecretsError("config", "Expected a nonempty text setting.", ExitCode.USAGE)
     return value
 
 
@@ -142,23 +142,25 @@ def _boolean(value: object) -> bool:
             return True
         if value.lower() in {"0", "false", "no", "off", ""}:
             return False
-    raise AgekitError("config", "Expected a boolean setting.", ExitCode.USAGE)
+    raise AgesecretsError("config", "Expected a boolean setting.", ExitCode.USAGE)
 
 
 def load_config(args: "Namespace") -> RepoConfig:
     """Apply CLI, environment, TOML, and discovery in that order."""
-    start = Path(getattr(args, "repo", None) or os.getenv("AGEKIT_REPO") or Path.cwd()).resolve()
+    start = Path(
+        getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd()
+    ).resolve()
     if not start.is_dir():
-        raise AgekitError("config", "Repository directory does not exist.", ExitCode.USAGE)
+        raise AgesecretsError("config", "Repository directory does not exist.", ExitCode.USAGE)
     root = _git_root(start) or start
-    settings = safe_path(root, ".agekit.toml")
+    settings = safe_path(root, ".agesecrets.toml")
     try:
         raw = tomllib.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
     except (ValueError, OSError):
-        raise AgekitError("config", "Cannot read .agekit.toml.", ExitCode.USAGE) from None
+        raise AgesecretsError("config", "Cannot read .agesecrets.toml.", ExitCode.USAGE) from None
 
     def option(key: str, *, default: object = None) -> object:
-        value = os.getenv(f"AGEKIT_{key.upper()}")
+        value = os.getenv(f"AGESECRETS_{key.upper()}")
         return getattr(args, key, raw.get(key, default) if value is None else value)
 
     def personal_path(key: str, fallback: Path | None) -> Path | None:
@@ -173,13 +175,13 @@ def load_config(args: "Namespace") -> RepoConfig:
         if not 0 < timeout < float("inf"):
             raise ValueError
     except (TypeError, ValueError):
-        raise AgekitError(
+        raise AgesecretsError(
             "config", "op_timeout must be a positive number.", ExitCode.USAGE
         ) from None
     name, recipient, locked = _personal(root, _text(option("name")))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
-        raise AgekitError("config", "Invalid personal key name.", ExitCode.USAGE)
-    cli_identity = getattr(args, "identity", None) or os.getenv("AGEKIT_IDENTITY")
+        raise AgesecretsError("config", "Invalid personal key name.", ExitCode.USAGE)
+    cli_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
     identity = _text(cli_identity if cli_identity is not None else raw.get("identity"))
     rules, rules_source = _rules_paths(
         start,
@@ -187,7 +189,7 @@ def load_config(args: "Namespace") -> RepoConfig:
         getattr(args, "rules", None)
         or os.getenv("AGENIX_RULES")
         or os.getenv("RULES")
-        or os.getenv("AGEKIT_RULES"),
+        or os.getenv("AGESECRETS_RULES"),
         raw.get("rules"),
     )
     return RepoConfig(

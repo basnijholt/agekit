@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 import pytest
 
-from agekit import files
-from agekit.config import RepoConfig
-from agekit.errors import AgekitError, ExitCode
-from agekit.recipients import parse_recipient
-from agekit.rules import evaluate_rules
+from agesecrets import files
+from agesecrets.config import RepoConfig
+from agesecrets.errors import AgesecretsError, ExitCode
+from agesecrets.recipients import parse_recipient
+from agesecrets.rules import evaluate_rules
 from tests.support import Repo, envelope
 
 
@@ -19,8 +19,8 @@ def _assert_nix_parity(repo: Repo, assertions: str) -> None:
     # Compare actual Rule objects while running Nix with the fixture's isolated environment.
     script = """
 from pathlib import Path
-from agekit.config import RepoConfig
-from agekit.rules import evaluate_rules
+from agesecrets.config import RepoConfig
+from agesecrets.rules import evaluate_rules
 root = Path.cwd()
 toml, nix = (evaluate_rules(RepoConfig(root, root, root / name))
              for name in ('policy.TOML', 'policy.rules'))
@@ -148,7 +148,7 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
         name: str = json.loads(result.stdout)["data"]["files"][0]["name"]
         return name
 
-    config = repo.root / ".agekit.toml"
+    config = repo.root / ".agesecrets.toml"
     config.write_text('rules = "custom.toml"\n')
     assert reported() == "override.age"
     config.unlink()
@@ -184,7 +184,7 @@ def test_symlinked_toml_rules_use_selected_path(nix_free_repo: Repo, selection: 
     if selection == "cli":
         args = ("--rules", "secrets.toml")
     elif selection == "config":
-        (repo.root / ".agekit.toml").write_text('rules = "secrets.toml"\n')
+        (repo.root / ".agesecrets.toml").write_text('rules = "secrets.toml"\n')
     elif selection == "environment":
         repo.paths["RULES"] = "secrets.toml"
     plaintext = b"symlinked policy fixture"
@@ -240,7 +240,10 @@ def test_nix_free_toml_workflow(nix_free_repo: Repo) -> None:
         "files": [{"name": name, "status": "ok", "reason": None}],
         "lockfile_active": True,
     }
-    assert json.loads((repo.root / "agekit.lock.json").read_bytes())["files"][name]["armor"] is True
+    assert (
+        json.loads((repo.root / "agesecrets.lock.json").read_bytes())["files"][name]["armor"]
+        is True
+    )
     decrypted = repo.cli("decrypt", "token", "--stdout", *identity)
     assert (decrypted.returncode, decrypted.stdout, decrypted.stderr) == (0, plaintext, b"")
     healthy = repo.cli("doctor", "--json")
@@ -334,7 +337,7 @@ def test_shared_toml_subtrees_are_not_flattened(nix_free_repo: Repo) -> None:
     repo = nix_free_repo
     path = repo.root / "secrets.toml"
     path.write_text(_repeated_group([repo.public], 12) + '[files."a.age"]\nrecipients = ["g12"]\n')
-    with patch("agekit.rules.parse_recipient", wraps=parse_recipient) as parse:
+    with patch("agesecrets.rules.parse_recipient", wraps=parse_recipient) as parse:
         rule = evaluate_rules(RepoConfig(repo.root, repo.root, path))["a.age"]
         assert rule.issues == ("duplicate_recipient",)
         assert parse.call_count == 2
@@ -409,7 +412,7 @@ recipients = [{{key = {multiline}}}]
     assert all(rule.issues == ("invalid_recipient",) for rule in evaluate_rules(config).values())
     with (
         patch.object(files, "read_regular", side_effect=PermissionError("private diagnostic")),
-        pytest.raises(AgekitError) as error,
+        pytest.raises(AgesecretsError) as error,
     ):
         evaluate_rules(config)
     assert (error.value.code, error.value.exit_code, error.value.message) == (

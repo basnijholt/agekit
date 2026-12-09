@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -42,7 +42,7 @@ def _batch() -> list[SecretInput]:
                 raise ValueError
             inputs.append(SecretInput(value["name"], data=value["text"].encode()))
     except ValueError:
-        raise AgekitError(
+        raise AgesecretsError(
             "invalid_batch", "Expected a JSON array of name/text entries on stdin.", ExitCode.USAGE
         ) from None
     return inputs
@@ -64,7 +64,7 @@ def read_sources(args: "Namespace") -> list[SecretInput]:
                 inputs.append(SecretInput(name, path=Path(source)))
             else:
                 return inputs
-    raise AgekitError(
+    raise AgesecretsError(
         "invalid_source",
         "Use NAME with --stdin or --from-file, or use --entry or --batch-json -.",
         ExitCode.USAGE,

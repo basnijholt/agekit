@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping
@@ -38,14 +38,14 @@ def require_regular_target(path: Path) -> None:
     except FileNotFoundError:
         return
     if not stat.S_ISREG(mode):
-        raise AgekitError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
+        raise AgesecretsError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
 
 
 def check_target_conflicts(paths: "Iterable[Path]") -> None:
     """Reject batches that would need a target to be both a file and a directory."""
     targets = {path.resolve() for path in paths}
     if any(parent in targets for path in targets for parent in path.parents):
-        raise AgekitError(
+        raise AgesecretsError(
             "unsafe_target",
             "Target paths must not overlap as files and directories.",
             ExitCode.USAGE,
@@ -55,7 +55,7 @@ def check_target_conflicts(paths: "Iterable[Path]") -> None:
 def write_new_file(path: Path, data: bytes) -> None:
     """Publish a complete private file, failing if the destination already exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".agekit-") as stream:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".agesecrets-") as stream:
         stream.write(data)
         stream.flush()
         os.link(stream.name, path)
@@ -71,7 +71,7 @@ def replace_files(files: "Mapping[Path, bytes]") -> None:
         for path, data in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                dir=path.parent, prefix=".agekit-", delete=False
+                dir=path.parent, prefix=".agesecrets-", delete=False
             ) as stream:
                 staged[path] = Path(stream.name)
                 stream.write(data)

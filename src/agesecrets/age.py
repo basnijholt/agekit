@@ -8,7 +8,7 @@ import termios
 from contextlib import suppress
 from pathlib import Path
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .files import private_file
 from .recipients import parse_recipient
 
@@ -29,7 +29,7 @@ def require_age() -> None:
             )
             if probe.returncode == 0:
                 return
-    raise AgekitError(
+    raise AgesecretsError(
         "missing_age", "Install age >= 1.3.0 with post-quantum support.", ExitCode.DEPENDENCY
     )
 
@@ -40,7 +40,7 @@ def _open_tty(*, no_input: bool) -> int:
             return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
         except OSError:
             pass
-    raise AgekitError(
+    raise AgesecretsError(
         "input_required",
         "Passphrase input requires an interactive terminal.",
         ExitCode.AUTH,
@@ -72,7 +72,7 @@ def public_key(key_path: Path) -> str:
             raise ValueError
         return parse_recipient(result.stdout.decode()).text
     except ValueError:
-        raise AgekitError(
+        raise AgesecretsError(
             "invalid_identity", "Could not derive a recipient from the identity.", ExitCode.AUTH
         ) from None
 
@@ -81,7 +81,7 @@ def keygen_pq(out_path: Path) -> None:
     """Generate a post-quantum identity into a new owner-only file."""
     result = _run(["age-keygen", "-pq"])
     if result.returncode:
-        raise AgekitError(
+        raise AgesecretsError(
             "keygen_failed", "Could not generate a post-quantum identity.", ExitCode.RUNTIME
         )
     with private_file(out_path) as stream:
@@ -97,7 +97,9 @@ def encrypt_bytes(plaintext: bytes, recipients: tuple[str, ...], *, armor: bool)
         args.extend(["-r", recipient])
     result = _run(args, data=plaintext)
     if result.returncode:
-        raise AgekitError("encrypt_failed", "age could not encrypt the target.", ExitCode.RUNTIME)
+        raise AgesecretsError(
+            "encrypt_failed", "age could not encrypt the target.", ExitCode.RUNTIME
+        )
     return result.stdout
 
 
@@ -109,7 +111,7 @@ def decrypt_bytes(ciphertext_path: Path, identity_path: Path) -> bytes:
     """Decrypt a ciphertext to memory, suppressing all age diagnostics."""
     result = _run(_decrypt_args(ciphertext_path, identity_path))
     if result.returncode:
-        raise AgekitError(
+        raise AgesecretsError(
             "decrypt_failed", "Could not decrypt with the current identity.", ExitCode.CHECK
         )
     return result.stdout
@@ -151,7 +153,7 @@ def _passphrase_file(args: list[str], src: Path, dst: Path, *, no_input: bool) -
         os.close(fd)
     if result.returncode:
         dst.unlink()
-        raise AgekitError(
+        raise AgesecretsError(
             "passphrase_failed", "age could not complete the passphrase operation.", ExitCode.AUTH
         )
 

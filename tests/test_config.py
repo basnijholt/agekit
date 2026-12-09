@@ -30,7 +30,7 @@ def test_rules_discovery_precedence_and_launcher_outside_checkout(repo: Repo) ->
     assert _reported_name(repo, "status", cwd=nested) == "local.age"
     (nested / "secrets.nix").unlink()
     assert _reported_name(repo, "status", cwd=nested) == "ancestor.age"
-    config = repo.root / ".agekit.toml"
+    config = repo.root / ".agesecrets.toml"
     config.write_text('rules = "secrets.nix"\n')
     assert _reported_name(repo, "status", cwd=nested) == "root.age"
     repo.paths["RULES"] = "../agenix-rules.nix"
@@ -106,11 +106,11 @@ def test_explicit_toml_personal_key_and_environment_identity(repo: Repo) -> None
     (repo.root / "keys/another.key.age").write_bytes(
         (repo.root / "keys/fixture-pq.key.age").read_bytes()
     )
-    (repo.root / ".agekit.toml").write_text(
+    (repo.root / ".agesecrets.toml").write_text(
         'recipient = "recipients/fixture.txt"\nlocked_key = "keys/fixture-pq.key.age"\n'
     )
-    repo.paths["AGEKIT_NO_INPUT"] = "true"
-    repo.paths["AGEKIT_IDENTITY"] = str(other)
+    repo.paths["AGESECRETS_NO_INPUT"] = "true"
+    repo.paths["AGESECRETS_IDENTITY"] = str(other)
     envelope(repo.cli("check", "--json"), "check", 4)
     envelope(repo.cli("check", "--identity", str(repo.key), "--json"), "check", 0)
     assert other.is_file()

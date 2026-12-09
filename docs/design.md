@@ -2,11 +2,11 @@
 icon: lucide/cpu
 ---
 
-# agekit design
+# agesecrets design
 
 ## Why direct rule evaluation and age?
 
-Nix is the authority for evaluating agenix rules. agekit projects Nix rules with one `nix-instantiate --eval --strict --json` call (or one `nix eval --json` call if the classic binary is absent). For TOML rules, it uses Python's standard-library `tomllib` instead; Nix is not required. Both formats produce the same validated rules. age is the authority for cryptography, passphrase prompts, and authentication, and receives each rule's recipients and `armor` setting.
+Nix is the authority for evaluating agenix rules. agesecrets projects Nix rules with one `nix-instantiate --eval --strict --json` call (or one `nix eval --json` call if the classic binary is absent). For TOML rules, it uses Python's standard-library `tomllib` instead; Nix is not required. Both formats produce the same validated rules. age is the authority for cryptography, passphrase prompts, and authentication, and receives each rule's recipients and `armor` setting.
 
 Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://github.com/ryantm/agenix/pull/366) closed unmerged on 2026-04-03; `agenix -c` is SSH-only, and `ragenix` does not provide PQ support. An agenix rekey evaluates a listing and evaluates recipient and armor attributes per file (2N+1 Nix evaluations). A single projection also exposes blank recipients before encrypting instead of letting an empty input fail late.
 
@@ -16,7 +16,7 @@ Wrapping `agenix` would inherit its limitations: [ryantm/agenix#366](https://git
 | Layer | Evidence | Limit |
 |---|---|---|
 | `shape_ok` | Binary or armored header, type and count of real stanzas, short SSH recipient tags, rule armor | PQ and X25519 stanzas are anonymous. Same-count key rotation can be invisible. GREASE stanzas do not contribute to the shape. |
-| `ok` | Shape plus matching `agekit.lock.json` record | The record is a trusted, committed account of which public inputs produced that ciphertext. It is not a cryptographic proof of the full recipient set. |
+| `ok` | Shape plus matching `agesecrets.lock.json` record | The record is a trusted, committed account of which public inputs produced that ciphertext. It is not a cryptographic proof of the full recipient set. |
 | `check` | Shape/drift checks plus authenticated decryption to `/dev/null` | Proves decryptability and integrity for the current identity, not for all recipients. |
 
 `stale` indicates a shape or recorded recipient mismatch. `unverified` means the lockfile is active but the entry is missing or the ciphertext digest diverges. `missing` means a rule has no file. `orphan` means an `.age` file under the rules directory has no rule; direct `keys/*.age` backups and the configured backup are excluded. `status --strict` fails for findings or drift. `check` fails for rule issues, missing or stale files, and unsuccessful decryption; `--strict` adds orphan and unverified failures.
@@ -27,13 +27,13 @@ Only public metadata enters the lockfile: version 1, a `files` map keyed by repo
 <!-- SECTION:configuration:START -->
 ## Configuration
 
-`--repo` or `AGEKIT_REPO` sets the discovery directory (default: cwd). The nearest Git root, or the discovery directory if none, contains `.agekit.toml` and `agekit.lock.json`. A rule's targets are relative to the rules file directory.
+`--repo` or `AGESECRETS_REPO` sets the discovery directory (default: cwd). The nearest Git root, or the discovery directory if none, contains `.agesecrets.toml` and `agesecrets.lock.json`. A rule's targets are relative to the rules file directory.
 
-Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGEKIT_RULES` > `.agekit.toml` `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix` > local `secrets.toml` > root `secrets.toml`. Discovery does not look for TOML rules in intermediate ancestors or search above the Git root. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; paths configured in `.agekit.toml` are relative to the root.
+Rules precedence: `--rules` > `AGENIX_RULES` > `RULES` > `AGESECRETS_RULES` > `.agesecrets.toml` `rules` > local `agenix-rules.nix` > local `secrets.nix` > ancestor `agenix-rules.nix` through the Git root > root `secrets.nix` > local `secrets.toml` > root `secrets.toml`. Discovery does not look for TOML rules in intermediate ancestors or search above the Git root. Explicit rules paths can be absolute. An environment or CLI rules/identity path is relative to the discovery directory when not absolute; paths configured in `.agesecrets.toml` are relative to the root.
 
-Other settings take CLI, then `AGEKIT_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `op_over_ssh`, `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGEKIT_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
+Other settings take CLI, then `AGESECRETS_<SETTING>`, then TOML, then defaults. The common settings are `identity`, `recipient`, `locked_key`, `op_document` (default `age-pq-key`), `op_timeout` (30 seconds), `op_over_ssh`, `no_op`, `no_input`, `write_lock`, and `skip_empty_recipients`. TOML `name` or `AGESECRETS_NAME` selects a personal stem; `init --name` overrides it. Recipient and locked-key paths are repository-relative, without symlinks. `lockfile = true` enables manifest updates. Skipping blanks requires opt-in and at least one valid recipient left; it never bypasses malformed, duplicate, or mixed PQ/classic recipients.
 
-SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password unless `op_over_ssh` is enabled via `--op-over-ssh`, `AGEKIT_OP_OVER_SSH=1`, or `.agekit.toml`. `no_op` and `no_input` still disable 1Password. `doctor` reports the SSH skip as a non-fatal warning when 1Password is installed and `no_op` is not set.
+SSH sessions (`SSH_CONNECTION` or `SSH_TTY`) skip 1Password unless `op_over_ssh` is enabled via `--op-over-ssh`, `AGESECRETS_OP_OVER_SSH=1`, or `.agesecrets.toml`. `no_op` and `no_input` still disable 1Password. `doctor` reports the SSH skip as a non-fatal warning when 1Password is installed and `no_op` is not set.
 
 ### TOML rules
 
@@ -54,7 +54,7 @@ A string references a group, `{ file = "..." }` reads a regular UTF-8 file conta
 
 Ciphertext and recipient-file paths are relative to the directory of the selected rules filename, not the target directory if the rules file is a symlink. This applies to both discovered and explicitly selected TOML rules. Ciphertext and recipient-file paths still disallow parent traversal and symlinks.
 
-Unused groups are validated without being expanded. For a file rule, agekit visits a shared group at most twice: a third visit cannot add a recipient or change a finding. This keeps validation proportional to the group definitions without imposing a size limit on valid recipient lists.
+Unused groups are validated without being expanded. For a file rule, agesecrets visits a shared group at most twice: a third visit cannot add a recipient or change a finding. This keeps validation proportional to the group definitions without imposing a size limit on valid recipient lists.
 <!-- SECTION:configuration:END -->
 
 <!-- SECTION:trust:START -->
@@ -64,13 +64,13 @@ Unlock is lazy. `set`, `status`, `doctor`, and dry runs never unlock. 1Password 
 
 Each generated session key goes in a `0700` directory with a `0600` file created exclusively and without following a symlink. `$XDG_RUNTIME_DIR` is preferred, with the platform temporary directory as fallback. Context exit, SIGINT unwinding, SIGTERM and SIGHUP trigger cleanup. Later sessions reap directories owned by the user whose recorded PID is dead. SIGKILL, system crashes, storage, swap, or backups are not secure-erasure scenarios. This is not protection from a compromised user account or machine.
 
-Writes validate rule names and reject path traversal, absolute rule targets, and symlinks. Files are replaced atomically **per destination**, not as one filesystem transaction. Rekey decrypts all selected files before encryption and replacement, preventing a failed decryption from leaving a partially rekeyed set. I/O failures or concurrent repository modifications during replacement are outside that guarantee. Nix rules, repository state, Git settings/aliases, the editor (including plugins), age plugins, and any spawned command must be trusted. Plaintext is exposed to the chosen editor, explicit output destinations, and requested decrypted diffs. `decrypt -o` publishes a new owner-only file without replacing any existing entry or targeting a managed path. Git's own arbitrary commands can have side effects; agekit does not sandbox them.
+Writes validate rule names and reject path traversal, absolute rule targets, and symlinks. Files are replaced atomically **per destination**, not as one filesystem transaction. Rekey decrypts all selected files before encryption and replacement, preventing a failed decryption from leaving a partially rekeyed set. I/O failures or concurrent repository modifications during replacement are outside that guarantee. Nix rules, repository state, Git settings/aliases, the editor (including plugins), age plugins, and any spawned command must be trusted. Plaintext is exposed to the chosen editor, explicit output destinations, and requested decrypted diffs. `decrypt -o` publishes a new owner-only file without replacing any existing entry or targeting a managed path. Git's own arbitrary commands can have side effects; agesecrets does not sandbox them.
 
-The editor uses the controlling terminal for input and output, even when agekit reports JSON to a file. Vim and Neovim skip user startup files and disable persistent undo, backup, swap, and modelines. Other editors are trusted to avoid persisting plaintext. Editing authenticates all existing targets before opening the first buffer.
+The editor uses the controlling terminal for input and output, even when agesecrets reports JSON to a file. Vim and Neovim skip user startup files and disable persistent undo, backup, swap, and modelines. Other editors are trusted to avoid persisting plaintext. Editing authenticates all existing targets before opening the first buffer.
 
-Git (including its pager), editors, `exec`, and `shell` share a subprocess supervisor. A background job that needs the terminal can be resumed with `fg`. With a controlling terminal and piped streams, the child stays in the shell’s job group so both the producer and the consumer can use the terminal. Agekit forwards TERM/HUP (and SIGINT for Git or when there is no controlling terminal) to the group when it owns it, or only to the direct child when the shell owns the pipeline. It allows a brief shutdown before forcing exit and removing the session key. In a pipeline, the command is responsible for cleaning up its own descendants. Independent process groups, including those that interactive shells create for job control, are also outside the shutdown guarantee.
+Git (including its pager), editors, `exec`, and `shell` share a subprocess supervisor. A background job that needs the terminal can be resumed with `fg`. With a controlling terminal and piped streams, the child stays in the shell’s job group so both the producer and the consumer can use the terminal. Agesecrets forwards TERM/HUP (and SIGINT for Git or when there is no controlling terminal) to the group when it owns it, or only to the direct child when the shell owns the pipeline. It allows a brief shutdown before forcing exit and removing the session key. In a pipeline, the command is responsible for cleaning up its own descendants. Independent process groups, including those that interactive shells create for job control, are also outside the shutdown guarantee.
 
-For cross-run unlock, `exec` and `shell` pass the verified key path and `AGEKIT_SESSION=1` to descendants, while the parent owns its lifetime. An authenticated 1Password session is the other supported approach. A timed persistent tmpfs cache would reduce prompts across unrelated processes at the cost of longer-lived key exposure and harder invalidation. It is deferred pending a human decision.
+For cross-run unlock, `exec` and `shell` pass the verified key path and `AGESECRETS_SESSION=1` to descendants, while the parent owns its lifetime. An authenticated 1Password session is the other supported approach. A timed persistent tmpfs cache would reduce prompts across unrelated processes at the cost of longer-lived key exposure and harder invalidation. It is deferred pending a human decision.
 <!-- SECTION:trust:END -->
 
 ## Class model
@@ -120,7 +120,7 @@ classDiagram
         DEPENDENCY
         INTERRUPTED
     }
-    class AgekitError {
+    class AgesecretsError {
         +str code
         +str message
         +str hint
@@ -130,7 +130,7 @@ classDiagram
     Rule ..> AgeHeader : shape comparison
     Rule ..> Manifest : drift comparison
     Rule ..> CheckFinding : issue reporting
-    AgekitError --> ExitCode
+    AgesecretsError --> ExitCode
 ```
 
 ## Sequences
@@ -222,7 +222,7 @@ sequenceDiagram
     C->>S: Request identity once
     C->>G: Ephemeral driver and cachetextconv=false
     loop Each ciphertext revision
-        G->>T: Convert file with AGEKIT_TEXTCONV_KEY
+        G->>T: Convert file with AGESECRETS_TEXTCONV_KEY
         T->>A: Decrypt without a controlling TTY
         T-->>G: Plaintext or fixed fallback (no diagnostics)
     end

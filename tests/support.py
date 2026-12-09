@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-LAUNCHER = Path(__file__).resolve().parents[1] / "scripts" / "agekit"
+LAUNCHER = Path(__file__).resolve().parents[1] / "scripts" / "agesecrets"
 _PASSPHRASE = b"test-only passphrase for the fixture\n"
 _PROMPT = re.compile(rb"(?:Enter|Confirm) passphrase[^\r\n]*:")
 
@@ -133,10 +133,10 @@ class Repo:
     def cli(
         self, *args: str, data: bytes | None = None, cwd: Path | None = None
     ) -> subprocess.CompletedProcess[bytes]:
-        return self.run("agekit", *args, data=data, cwd=cwd, check=False)
+        return self.run("agesecrets", *args, data=data, cwd=cwd, check=False)
 
     def tty(self, *args: str, answer: bytes = _PASSPHRASE) -> PtyResult:
-        return terminal(["agekit", *args], self.root, self.paths, answer=answer)
+        return terminal(["agesecrets", *args], self.root, self.paths, answer=answer)
 
     def script(self, name: str, body: str) -> Path:
         path = self.sandbox / "bin" / name

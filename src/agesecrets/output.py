@@ -5,7 +5,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +24,7 @@ class Result:
     data: dict[str, object] = field(default_factory=dict)
     warnings: tuple[CheckFinding, ...] = ()
     lines: tuple[str, ...] = ()
-    error: AgekitError | None = None
+    error: AgesecretsError | None = None
 
 
 def color_enabled() -> bool:
@@ -63,7 +63,7 @@ def emit(command: str, result: Result, *, json_output: bool) -> int:
             print(f"{label}: {subject}{warning.message}", file=sys.stderr)
         if error:
             label = "\x1b[31merror\x1b[0m" if ansi else "error"
-            print(f"agekit: {label}: {error.message}", file=sys.stderr)
+            print(f"agesecrets: {label}: {error.message}", file=sys.stderr)
             if error.hint:
                 print(error.hint, file=sys.stderr)
     return error.exit_code if error else ExitCode.SUCCESS

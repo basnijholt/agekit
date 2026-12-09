@@ -51,9 +51,9 @@ def _repo(tmp_path: Path, *, with_nix: bool) -> Repo:
         paths["COVERAGE_PROCESS_CONFIG"] = coverage
     result = Repo(root, tmp_path, paths, tmp_path / "unused", "")
     result.run("git", "init", "-q")
-    entrypoint = Path(sys.executable).with_name("agekit")
-    assert entrypoint.is_file(), "Run uv sync to install agekit before testing."
-    (directory / "agekit").symlink_to(entrypoint)
+    entrypoint = Path(sys.executable).with_name("agesecrets")
+    assert entrypoint.is_file(), "Run uv sync to install agesecrets before testing."
+    (directory / "agesecrets").symlink_to(entrypoint)
     result.key, result.public = result.generate("identity")
     return result
 

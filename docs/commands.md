@@ -24,15 +24,15 @@ icon: lucide/terminal
 | `doctor` | 0 | Diagnose dependencies, Git config, recipients, rules, and backups. |
 | `exec -- CMD [ARGS...]` / `shell` | 1 | Reuse an unlocked identity in a command tree or an interactive shell. |
 
-Use `agekit COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rule paths are relative to the rules file.
+Use `agesecrets COMMAND --help` for examples and flags. `init`, `edit`, `set`, and `rekey` support `--dry-run`. Targets accept exact rule paths, the `secrets/NAME.age` shortcut, or a unique suffix. Rule paths are relative to the rules file.
 
 ## Automation
 
 ```sh
-agekit --no-input set app/token --from-file /path/to/input --json
-agekit --no-input set --entry app/token=/path/to/input --entry app/config=/path/to/config
-agekit --no-input set --batch-json - --json < batch.json
-agekit check --no-input --identity /path/to/test.key --json
+agesecrets --no-input set app/token --from-file /path/to/input --json
+agesecrets --no-input set --entry app/token=/path/to/input --entry app/config=/path/to/config
+agesecrets --no-input set --batch-json - --json < batch.json
+agesecrets check --no-input --identity /path/to/test.key --json
 ```
 
 `--batch-json -` accepts `[ {"name": "app/token", "text": "..."} ]` on stdin. Use `--stdin` or `--from-file` for raw bytes. Never put plaintext directly in command arguments. `--no-input` disables 1Password and passphrase prompts; a verified plaintext identity is required for reads. `set` never needs one. Batch validation and encryption finish before any ciphertext is replaced.

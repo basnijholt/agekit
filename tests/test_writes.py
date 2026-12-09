@@ -35,7 +35,7 @@ def test_init_two_prompts_and_import_preserves_identity(repo: Repo) -> None:
 
 
 def test_init_op_create_uses_configured_document_and_keeps_key(repo: Repo) -> None:
-    (repo.root / ".agekit.toml").write_text('op_document = "Fixture document"\n')
+    (repo.root / ".agesecrets.toml").write_text('op_document = "Fixture document"\n')
     repo.script(
         "op",
         """import sys
@@ -61,7 +61,7 @@ def test_set_all_input_modes_never_unlock_or_echo_plaintext(repo: Repo) -> None:
     tty = repo.tty("set", "b", "--from-file", str(source), "--json")
     assert (tty.code, tty.prompts) == (0, 0), tty.output
     assert _CANARY not in tty.output
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     invoked = [
         (("--no-input", "set", "a", "--stdin"), _CANARY),
         (("set", "--entry", f"b={source}", "--entry", f"c={source}", "--write-lock"), None),
@@ -74,7 +74,7 @@ def test_set_all_input_modes_never_unlock_or_echo_plaintext(repo: Repo) -> None:
         assert b"synthetic-private-content" not in result.stdout + result.stderr
     assert not calls.exists()
     assert [_decrypt(repo, name) for name in filenames] == [_CANARY] * 3 + [b"fixture canary"]
-    lock_bytes = (repo.root / "agekit.lock.json").read_bytes()
+    lock_bytes = (repo.root / "agesecrets.lock.json").read_bytes()
     assert b"canary" not in lock_bytes
     assert b"synthetic-private-content" not in lock_bytes
     lock = json.loads(lock_bytes)
@@ -129,14 +129,14 @@ def test_batch_preflight_rejects_overlapping_targets(repo: Repo, options: tuple[
 
 
 def test_batch_rejects_lockfile_overlap_before_replacing_targets(repo: Repo) -> None:
-    names = ("existing.age", "agekit.lock.json/child.age")
+    names = ("existing.age", "agesecrets.lock.json/child.age")
     repo.rules({name: [repo.public] for name in names})
     existing = repo.encrypt(names[0], b"old fixture")
     before = existing.read_bytes()
     payload = json.dumps([{"name": name, "text": "new fixture"} for name in names]).encode()
     result = repo.cli("set", "--batch-json", "-", "--json", "--write-lock", data=payload)
     assert existing.read_bytes() == before
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     envelope(result, "set", 2)
     assert json.loads(result.stdout)["error"]["code"] == "unsafe_target"
 
@@ -255,7 +255,7 @@ def test_rekey_decrypts_every_target_before_any_write(repo: Repo) -> None:
     result = repo.cli("rekey", "--identity", str(repo.key), "--write-lock", "--json")
     envelope(result, "rekey", 3)
     assert snapshots == [path.read_bytes() for path in before]
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     assert not list(repo.runtime.iterdir())
     assert repo.key.is_file()
 
@@ -287,12 +287,12 @@ def test_dry_run_never_modifies_files_or_unlocks(repo: Repo) -> None:
 
 @pytest.mark.parametrize("source", ["toml", "environment"])
 def test_init_uses_configured_name_for_later_unlock(repo: Repo, source: str) -> None:
-    config = repo.root / ".agekit.toml"
+    config = repo.root / ".agesecrets.toml"
     config.write_text('name = "toml-fixture"\n')
     name = "toml-fixture"
     if source == "environment":
         name = "env-fixture"
-        repo.paths["AGEKIT_NAME"] = name
+        repo.paths["AGESECRETS_NAME"] = name
     result = repo.tty("init", str(repo.key), "--no-op")
     assert (result.code, result.prompts) == (0, 2), result.output
     assert (repo.root / f"recipients/{name}.txt").read_text().strip() == repo.public

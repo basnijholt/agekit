@@ -41,7 +41,7 @@ def test_passphrase_interruption_restores_terminal_echo(
         repo.encrypt("a.age", b"fixture")
     before = {path: path.read_bytes() for path in repo.root.rglob("*") if path.is_file()}
     result = terminal(
-        ["agekit", "--no-op", command],
+        ["agesecrets", "--no-op", command],
         repo.root,
         repo.paths,
         action=(b":", sig),
@@ -49,7 +49,7 @@ def test_passphrase_interruption_restores_terminal_echo(
     assert (result.code, result.prompts) == (128 + sig, 1), result.output
     assert result.echo_restored
     assert not list(repo.runtime.iterdir())
-    assert not list((repo.sandbox / "tmp").glob("agekit-init-*"))
+    assert not list((repo.sandbox / "tmp").glob("agesecrets-init-*"))
     assert before == {path: path.read_bytes() for path in repo.root.rglob("*") if path.is_file()}
 
 
@@ -72,7 +72,7 @@ def test_exec_cancellation_stops_descendants_before_session_cleanup(
         "descendant",
         f"""import os, signal, time
 from pathlib import Path
-key = Path(os.environ['AGEKIT_IDENTITY'])
+key = Path(os.environ['AGESECRETS_IDENTITY'])
 def shutdown(signum, frame):
     time.sleep(0.1)
     assert key.is_file()
@@ -83,7 +83,7 @@ Path({str(ready)!r}).write_text(str(os.getpid()))
 time.sleep(15)""",
     )
     with subprocess.Popen(  # noqa: S603
-        ["agekit", "exec", "--", "sh", "-c", '"$1" & wait', "fixture", str(child)],  # noqa: S607
+        ["agesecrets", "exec", "--", "sh", "-c", '"$1" & wait', "fixture", str(child)],  # noqa: S607
         cwd=repo.root,
         env=repo.paths,
         stdin=subprocess.DEVNULL,
@@ -119,7 +119,7 @@ def test_exec_sigint_stops_child_before_session_cleanup_without_tty(repo: Repo) 
         "child",
         f"""import os, signal, time
 from pathlib import Path
-key = Path(os.environ['AGEKIT_IDENTITY'])
+key = Path(os.environ['AGESECRETS_IDENTITY'])
 def stop(signum, frame):
     time.sleep(0.1)
     assert key.is_file()
@@ -130,7 +130,7 @@ print(os.getpid(), flush=True)
 time.sleep(15)""",
     )
     with subprocess.Popen(  # noqa: S603
-        [str(repo.sandbox / "bin/agekit"), "exec", "--", str(child)],
+        [str(repo.sandbox / "bin/agesecrets"), "exec", "--", str(child)],
         cwd=repo.root,
         env=repo.paths,
         stdin=subprocess.DEVNULL,
@@ -175,7 +175,7 @@ print('READER_DONE', flush=True)""",
     )
     # Wait for the background job to stop before resuming it with fg.
     # Bash 3.2 only notices stopped jobs in interactive mode.
-    script = 'agekit exec --identity "$1" -- reader &\nprintf %s "$!" > "$2"\nwait "$!"\nfg %1'
+    script = 'agesecrets exec --identity "$1" -- reader &\nprintf %s "$!" > "$2"\nwait "$!"\nfg %1'
     try:
         result = terminal(
             _job_control_shell(script, "fixture", str(repo.key), str(runner_pid), interactive=True),
@@ -206,7 +206,7 @@ def test_git_pager_stops_before_session_cleanup(repo: Repo) -> None:
             "pager",
             f"""import os, signal, sys, time
 from pathlib import Path
-key = Path(os.environ['AGEKIT_TEXTCONV_KEY'])
+key = Path(os.environ['AGESECRETS_TEXTCONV_KEY'])
 def stop(signum, frame):
     time.sleep(0.1)
     assert key.is_file()
@@ -219,7 +219,7 @@ time.sleep(10)""",
         )
     )
     result = terminal(
-        ["agekit", "git", "--paginate", "diff"],
+        ["agesecrets", "git", "--paginate", "diff"],
         repo.root,
         repo.paths,
         action=(b"PAGER_READY", signal.SIGTERM),
@@ -241,7 +241,7 @@ def test_git_sigint_stops_git_before_session_cleanup_without_tty(repo: Repo) -> 
         "git",
         f"""import os, signal, subprocess, sys, time
 from pathlib import Path
-key = Path(os.environ['AGEKIT_TEXTCONV_KEY'])
+key = Path(os.environ['AGESECRETS_TEXTCONV_KEY'])
 def stop(signum, frame):
     time.sleep(0.1)
     assert key.is_file()
@@ -253,7 +253,7 @@ print(os.getpgrp(), flush=True)
 raise SystemExit(git.wait())""",
     )
     with subprocess.Popen(  # noqa: S603
-        [str(repo.sandbox / "bin/agekit"), "git", "hash-object", "--stdin"],
+        [str(repo.sandbox / "bin/agesecrets"), "git", "hash-object", "--stdin"],
         cwd=repo.root,
         env=repo.paths,
         stdin=subprocess.PIPE,
@@ -297,7 +297,7 @@ assert all(os.isatty(fd) for fd in range(3))""",
         )
     )
     stdout, stderr = repo.sandbox / "stdout", repo.sandbox / "stderr"
-    script = 'agekit edit a --identity "$1" --json > "$2" 2> "$3"'
+    script = 'agesecrets edit a --identity "$1" --json > "$2" 2> "$3"'
     result = terminal(
         ["sh", "-c", script, "fixture", str(repo.key), str(stdout), str(stderr)],
         repo.root,
@@ -340,7 +340,7 @@ assert sys.stdin.readline() == 'producer finished\\n'""",
     try:
         result = terminal(
             _job_control_shell(
-                'agekit exec --identity "$1" -- producer | consumer', "fixture", str(repo.key)
+                'agesecrets exec --identity "$1" -- producer | consumer', "fixture", str(repo.key)
             ),
             repo.root,
             repo.paths,
@@ -356,7 +356,7 @@ assert sys.stdin.readline() == 'producer finished\\n'""",
 def test_exec_pipeline_producer_can_read_terminal_stdin(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public]})
     script = """consumer() { read -r line && [ "$line" = 'fixture input' ]; }
-    agekit exec --identity "$1" -- sh -c '
+    agesecrets exec --identity "$1" -- sh -c '
         echo PRODUCER_READY >&2
         read -r line && printf "%s\\n" "$line"
     ' | consumer"""
@@ -376,7 +376,7 @@ def test_exec_pipeline_cancellation_does_not_signal_consumer(repo: Repo) -> None
         "producer",
         """import os, signal, time
 from pathlib import Path
-key = Path(os.environ['AGEKIT_IDENTITY'])
+key = Path(os.environ['AGESECRETS_IDENTITY'])
 def stop(signum, frame):
     time.sleep(0.1)
     assert key.is_file()
@@ -387,7 +387,7 @@ os.kill(os.getppid(), signal.SIGTERM)
 time.sleep(5)""",
     )
     script = """consumer() { read -r line && [ "$line" = 'producer stopped' ]; }
-    agekit exec -- producer | consumer"""
+    agesecrets exec -- producer | consumer"""
     result = terminal(_job_control_shell(script), repo.root, repo.paths)
     assert (result.code, result.prompts) == (0, 0), result.output
     assert not list(repo.runtime.iterdir())

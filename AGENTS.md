@@ -1,6 +1,6 @@
-# Working on or with agekit
+# Working on or with agesecrets
 
-agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories with agenix or TOML rules. Let Nix evaluate agenix rules, `tomllib` parse TOML rules, and age handle cryptography. Unlock once per command; only commands that need an identity may unlock. Keep changes local unless the maintainer separately authorizes publication.
+agesecrets is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories with agenix or TOML rules. Let Nix evaluate agenix rules, `tomllib` parse TOML rules, and age handle cryptography. Unlock once per command; only commands that need an identity may unlock. Keep changes local unless the maintainer separately authorizes publication.
 
 **Non-goals:** implementing age cryptography, persistent unlock caching, multi-file filesystem transactions, sandboxing arbitrary Nix/Git/editor/child code, proving every anonymous recipient can decrypt, and secure erasure.
 
@@ -10,7 +10,7 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 - Use `--no-input` in agents. For a read, provide an authorized owner-only `--identity`; do not discover or read anyone's real keys, key backups, or 1Password contents as part of testing.
 - Only `decrypt --stdout`, `decrypt -o FILE`, explicit decrypted Git commands, interactive `edit`, and a trusted child process are intended plaintext sinks. Do not send their output to chat, a log collector, or an artifact.
 - Never enable `diff.age.cachetextconv`, persist a textconv configuration, or create Git notes containing plaintext. Do not add plaintext hashes to manifests.
-- Treat Nix rules, Git configuration, tools in `PATH`, editors, and commands run via `exec`/`shell` as trusted code. Do not run agekit against an untrusted checkout.
+- Treat Nix rules, Git configuration, tools in `PATH`, editors, and commands run via `exec`/`shell` as trusted code. Do not run agesecrets against an untrusted checkout.
 - Verify with disposable repos and keys on Linux and macOS. Never edit secret infrastructure or push from implementation or tests.
 
 ## Invariants enforced by tests
@@ -34,8 +34,8 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 | The Git helper only accepts the dedicated textconv key and never gets it from 1Password or an ambient identity. | [`test_textconv_never_uses_ambient_identity_or_op`](tests/test_sessions.py#L331) |
 | An exec command tree shares one unlock; child statuses pass through and setup errors return 125. | [`test_exec_shares_one_unlock_with_nested_diff_and_check`](tests/test_sessions.py#L116) |
 | A terminal-reading `exec` started in the background can accept input after `fg`. | [`test_background_exec_accepts_terminal_input_after_fg`](tests/test_lifecycle.py#L155) |
-| TERM/HUP reaches the command group when agekit owns it. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L59) |
-| Without a controlling terminal, SIGINT to agekit's process group stops the exec child before removing the session key and returns 130. | [`test_exec_sigint_stops_child_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L109) |
+| TERM/HUP reaches the command group when agesecrets owns it. Descendants can shut down while the key still exists; unresponsive processes are killed before cleanup. | [`test_exec_cancellation_stops_descendants_before_session_cleanup`](tests/test_lifecycle.py#L59) |
+| Without a controlling terminal, SIGINT to agesecrets's process group stops the exec child before removing the session key and returns 130. | [`test_exec_sigint_stops_child_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L109) |
 | Git shuts down before the session key is removed, including its pager on TERM and a non-TTY Git command on SIGINT. | [`test_git_pager_stops_before_session_cleanup`](tests/test_lifecycle.py#L188), [`test_git_sigint_stops_git_before_session_cleanup_without_tty`](tests/test_lifecycle.py#L226) |
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L143) |
 | Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L30) |
@@ -60,10 +60,10 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 | TOML and Nix produce identical rules, recipient findings, and opt-in blank-recipient handling. | [`test_toml_and_nix_rules_are_equivalent`](tests/test_toml_rules.py#L32) |
 | Explicit TOML rules override Nix; TOML discovery is a local/root fallback only. | [`test_toml_discovery_respects_explicit_and_nix_precedence`](tests/test_toml_rules.py#L129) |
 | A symlinked TOML rule uses the selected filename and its directory in all selection modes; Nix path resolution is unchanged. | [`test_symlinked_toml_rules_use_selected_path`](tests/test_toml_rules.py#L172), [`test_explicit_nix_symlink_keeps_resolved_rule_paths`](tests/test_toml_rules.py#L207) |
-| TOML supports writes, lockfile checks, rekey, decrypt, and Git diagnostics without Nix. Doctor requires Nix only for an existing Nix rules file. | [`test_nix_free_toml_workflow`](tests/test_toml_rules.py#L219), [`test_doctor_skips_nix_only_when_not_needed`](tests/test_toml_rules.py#L268) |
-| TOML rejects malformed documents and invalid schemas, including unused cycles, but accepts an empty files table. | [`test_toml_rejects_invalid_schema_even_in_unused_groups`](tests/test_toml_rules.py#L310), [`test_toml_empty_files_table_is_valid`](tests/test_toml_rules.py#L326), [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L352) |
-| TOML parser limits return structured errors. Large lists match Nix, and shared groups preserve duplicate findings without flattening. | [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L352), [`test_large_and_repeated_recipient_lists_match_nix`](tests/test_toml_rules.py#L97), [`test_shared_toml_subtrees_are_not_flattened`](tests/test_toml_rules.py#L333) |
-| TOML recipient files are safe, regular, readable UTF-8 files even in unused groups, and read at most once per evaluation. Each item supplies at most one recipient. | [`test_toml_recipient_file_errors_in_unused_groups`](tests/test_toml_rules.py#L374), [`test_toml_recipient_file_cache_and_single_key_validation`](tests/test_toml_rules.py#L390) |
+| TOML supports writes, lockfile checks, rekey, decrypt, and Git diagnostics without Nix. Doctor requires Nix only for an existing Nix rules file. | [`test_nix_free_toml_workflow`](tests/test_toml_rules.py#L219), [`test_doctor_skips_nix_only_when_not_needed`](tests/test_toml_rules.py#L271) |
+| TOML rejects malformed documents and invalid schemas, including unused cycles, but accepts an empty files table. | [`test_toml_rejects_invalid_schema_even_in_unused_groups`](tests/test_toml_rules.py#L313), [`test_toml_empty_files_table_is_valid`](tests/test_toml_rules.py#L329), [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L355) |
+| TOML parser limits return structured errors. Large lists match Nix, and shared groups preserve duplicate findings without flattening. | [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L355), [`test_large_and_repeated_recipient_lists_match_nix`](tests/test_toml_rules.py#L97), [`test_shared_toml_subtrees_are_not_flattened`](tests/test_toml_rules.py#L336) |
+| TOML recipient files are safe, regular, readable UTF-8 files even in unused groups, and read at most once per evaluation. Each item supplies at most one recipient. | [`test_toml_recipient_file_errors_in_unused_groups`](tests/test_toml_rules.py#L377), [`test_toml_recipient_file_cache_and_single_key_validation`](tests/test_toml_rules.py#L393) |
 | Unsafe rule paths, parent traversal, and symlink components are rejected before writes. | [`test_unsafe_rule_paths_and_symlinks_fail_closed`](tests/test_config.py#L83) |
 | Explicit CLI identity overrides ambient identity; configured recipients govern verification. | [`test_explicit_toml_personal_key_and_environment_identity`](tests/test_config.py#L100) |
 | --repo resolves targets against the selected rules, not the caller’s files. | [`test_repo_override_targets_rules_not_the_callers_files`](tests/test_config.py#L120) |
@@ -72,7 +72,7 @@ agekit is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositories 
 | Edit authenticates every existing target before opening the first editor. | [`test_edit_decrypts_every_target_before_launching_editor`](tests/test_writes.py#L327) |
 | The editor’s terminal output does not enter captured JSON or stderr. | [`test_editor_terminal_io_stays_out_of_captured_json`](tests/test_lifecycle.py#L279) |
 | Both ends of a shell pipeline can read from the terminal. | [`test_exec_pipeline_leaves_terminal_with_shell_job`](tests/test_lifecycle.py#L307), [`test_exec_pipeline_producer_can_read_terminal_stdin`](tests/test_lifecycle.py#L355) |
-| Cancellation sent to agekit in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L371) |
+| Cancellation sent to agesecrets in a pipeline signals the child, not other pipeline members. | [`test_exec_pipeline_cancellation_does_not_signal_consumer`](tests/test_lifecycle.py#L371) |
 | Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L235) |
 | Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L251) |
 | SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L272) |
@@ -121,7 +121,7 @@ classDiagram
     KeySession --> Rule : verify identity
     Rule ..> AgeHeader : compare shape
     Rule ..> CheckFinding : report drift
-    AgekitError --> ExitCode
+    AgesecretsError --> ExitCode
 ```
 
 ### Unlock
@@ -242,7 +242,7 @@ Use age ≥ 1.3 (including `age-inspect`), Nix, Git, `ssh-keygen`, and `uv`. On 
 ```sh
 unset VIRTUAL_ENV
 uv sync --group dev
-uv run pytest -vv --cov=agekit --cov-report=term-missing
+uv run pytest -vv --cov=agesecrets --cov-report=term-missing
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests

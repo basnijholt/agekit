@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 from .config import safe_path
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .files import require_regular_target
 
 if TYPE_CHECKING:
@@ -83,12 +83,12 @@ def _entry(value: object) -> LockEntry:
 
 def load_manifest(config: "RepoConfig") -> Manifest:
     """Load an existing manifest or determine if writes must create one."""
-    path = safe_path(config.root, "agekit.lock.json")
+    path = safe_path(config.root, "agesecrets.lock.json")
     require_regular_target(path)
     exists = path.exists()
     active = exists or config.write_lock
     if active and config.rules is not None and not config.rules.parent.is_relative_to(config.root):
-        raise AgekitError(
+        raise AgesecretsError(
             "lockfile_scope", "The lockfile requires rules inside the repository.", ExitCode.USAGE
         )
     if not exists:
@@ -104,7 +104,7 @@ def load_manifest(config: "RepoConfig") -> Manifest:
             safe_path(config.root, name)
         entries = {name: _entry(value) for name, value in files.items()}
     except (OSError, ValueError):
-        raise AgekitError(
-            "invalid_lockfile", "Cannot read agekit.lock.json version 1.", ExitCode.USAGE
+        raise AgesecretsError(
+            "invalid_lockfile", "Cannot read agesecrets.lock.json version 1.", ExitCode.USAGE
         ) from None
     return Manifest(path, active=True, entries=entries)

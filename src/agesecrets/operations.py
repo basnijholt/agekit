@@ -11,7 +11,7 @@ from . import age
 from .checks import inspect_file
 from .children import run_child, run_editor
 from .config import safe_path
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .files import (
     check_target_conflicts,
     private_file,
@@ -40,7 +40,7 @@ def _preflight(rules: "list[Rule]", config: "RepoConfig") -> None:
     for rule in rules:
         rule.validate_write(skip_empty=config.skip_empty_recipients)
         if rule.path in {config.identity, config.locked_key, config.recipient}:
-            raise AgekitError(
+            raise AgesecretsError(
                 "unsafe_target",
                 "Cannot overwrite a configured identity or recipient.",
                 ExitCode.USAGE,
@@ -105,11 +105,11 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
 def edit(config: "RepoConfig", args: "Namespace") -> Result:
     """Edit private temporary copies, then atomically replace changed ciphertexts."""
     if not args.dry_run and (config.no_input or not sys.stdin.isatty()):
-        raise AgekitError(
+        raise AgesecretsError(
             "interactive_edit",
             "Edit requires an interactive terminal.",
             ExitCode.AUTH,
-            "Use agekit set for automation.",
+            "Use agesecrets set for automation.",
         )
     rules = evaluate_rules(config)
     targets = select_rules(rules, args.names)
@@ -129,7 +129,7 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
             for rule in targets
         ]
         for rule, before in originals:
-            with tempfile.TemporaryDirectory(prefix="agekit-edit-") as directory:
+            with tempfile.TemporaryDirectory(prefix="agesecrets-edit-") as directory:
                 path = Path(directory) / rule.path.stem
                 with private_file(path) as stream:
                     stream.write(before)
@@ -157,7 +157,7 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
     rules = evaluate_rules(config)
     (rule,) = select_rules(rules, [args.target])
     output = args.output.absolute() if args.output is not None else None
-    unsafe_output = AgekitError(
+    unsafe_output = AgesecretsError(
         "unsafe_target", "Output must be a new file outside managed paths.", ExitCode.USAGE
     )
     if output is not None and (
@@ -202,7 +202,9 @@ def _op_create(config: "RepoConfig", key: Path) -> None:
             return
     except subprocess.TimeoutExpired:
         pass
-    raise AgekitError("op_create_failed", "Could not create the 1Password document.", ExitCode.AUTH)
+    raise AgesecretsError(
+        "op_create_failed", "Could not create the 1Password document.", ExitCode.AUTH
+    )
 
 
 def init(config: "RepoConfig", args: "Namespace") -> Result:
@@ -212,18 +214,18 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
     attrs = safe_path(config.root, ".gitattributes")
     paths = (recipient, backup, attrs)
     if len(set(paths)) != len(paths) or config.identity in paths:
-        raise AgekitError(
+        raise AgesecretsError(
             "unsafe_target", "Init outputs must not overlap or replace an identity.", ExitCode.USAGE
         )
     for path in paths:
         require_regular_target(path)
     existing = args.existing.resolve() if args.existing else None
     if existing is not None and (existing in {recipient, backup, attrs} or not existing.is_file()):
-        raise AgekitError(
+        raise AgesecretsError(
             "invalid_identity", "Provide a separate existing regular identity file.", ExitCode.USAGE
         )
     if not args.yes and (recipient.exists() or backup.exists()):
-        raise AgekitError(
+        raise AgesecretsError(
             "already_initialized",
             "Recipient or locked key already exists; use --yes to replace.",
             ExitCode.USAGE,
@@ -235,14 +237,14 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
         age.require_age()
         with (
             KeySession(config, {}),
-            tempfile.TemporaryDirectory(prefix="agekit-init-") as directory,
+            tempfile.TemporaryDirectory(prefix="agesecrets-init-") as directory,
         ):
             key = existing or (Path(directory) / "key")
             if existing is None:
                 age.keygen_pq(key)
             public = age.public_key(key)
             if not public.startswith("age1pq1"):
-                raise AgekitError(
+                raise AgesecretsError(
                     "not_pq", "Init requires a post-quantum age identity.", ExitCode.USAGE
                 )
             locked = Path(directory) / "backup"
@@ -284,5 +286,8 @@ def execute(config: "RepoConfig", args: "Namespace") -> int:
     """Pass a verified identity down to a shell or command and clean up on return."""
     command = [os.getenv("SHELL") or "/bin/sh"] if args.command == "shell" else args.child
     with KeySession(config, _session_rules(config)) as session:
-        child_env = os.environ | {"AGEKIT_IDENTITY": str(session.identity), "AGEKIT_SESSION": "1"}
+        child_env = os.environ | {
+            "AGESECRETS_IDENTITY": str(session.identity),
+            "AGESECRETS_SESSION": "1",
+        }
         return run_child(command, config.start, child_env)

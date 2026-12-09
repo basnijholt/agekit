@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agekit"
+name = "agesecrets"
 version = "0.1.0"
 description = "Unlock-once post-quantum agenix CLI for humans and agents"
 readme = "README.md"
@@ -26,14 +26,14 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/basnijholt/agekit"
-Repository = "https://github.com/basnijholt/agekit"
-Documentation = "https://basnijholt.github.io/agekit/"
-Issues = "https://github.com/basnijholt/agekit/issues"
-Changelog = "https://github.com/basnijholt/agekit/releases"
+Homepage = "https://github.com/basnijholt/agesecrets"
+Repository = "https://github.com/basnijholt/agesecrets"
+Documentation = "https://basnijholt.github.io/agesecrets/"
+Issues = "https://github.com/basnijholt/agesecrets/issues"
+Changelog = "https://github.com/basnijholt/agesecrets/releases"
 
 [project.scripts]
-agekit = "agekit.cli:main"
+agesecrets = "agesecrets.cli:main"
 
 [dependency-groups]
 dev = [
@@ -48,7 +48,7 @@ dev = [
 docs = ["markdown-code-runner>=2.7", "markdown-gfm-admonition", "zensical"]
 
 [tool.setuptools.package-data]
-agekit = ["py.typed"]
+agesecrets = ["py.typed"]
 
 [tool.ruff]
 target-version = "py311"
@@ -63,9 +63,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"src/agekit/output.py" = ["T201"]
-"src/agekit/header.py" = ["PLR2004"]
-"src/agekit/recipients.py" = ["PLR2004"]
+"src/agesecrets/output.py" = ["T201"]
+"src/agesecrets/header.py" = ["PLR2004"]
+"src/agesecrets/recipients.py" = ["PLR2004"]
 "tests/*.py" = ["D", "S101", "PLR2004"]
 
 [tool.mypy]
@@ -76,7 +76,7 @@ python_version = "3.11"
 python-version = "3.11"
 
 [tool.pytest.ini_options]
-addopts = "--cov=agekit --cov-report=term-missing"
+addopts = "--cov=agesecrets --cov-report=term-missing"
 testpaths = ["tests"]
 
 [tool.coverage.run]

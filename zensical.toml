@@ -1,10 +1,10 @@
 # Regenerate the shared Markdown sections and build the site with `just docs`.
 [project]
-site_name = "agekit"
+site_name = "agesecrets"
 site_description = "Unlock-once post-quantum agenix CLI for humans and agents"
 site_author = "Bas Nijholt"
-site_url = "https://basnijholt.github.io/agekit/"
-repo_url = "https://github.com/basnijholt/agekit"
+site_url = "https://basnijholt.github.io/agesecrets/"
+repo_url = "https://github.com/basnijholt/agesecrets"
 repo_name = "GitHub"
 edit_uri = "edit/main/docs"
 copyright = "Copyright &copy; 2026 Bas Nijholt"
@@ -74,7 +74,7 @@ generator = false
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"
-link = "https://github.com/basnijholt/agekit"
+link = "https://github.com/basnijholt/agesecrets"
 
 [project.markdown_extensions.gfm_admonition]
 

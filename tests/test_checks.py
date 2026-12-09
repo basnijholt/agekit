@@ -3,7 +3,7 @@ from typing import cast
 
 import pytest
 
-from agekit.header import read_header
+from agesecrets.header import read_header
 from tests.support import Repo, envelope
 
 
@@ -87,9 +87,9 @@ def test_lock_catches_same_count_rotation_and_ciphertext_drift(repo: Repo) -> No
     repo.rules({name: [repo.public, first]})
     repo.encrypt(name, b"original", repo.public, first)
     assert _states(repo) == {name: "shape_ok"}
-    (repo.root / ".agekit.toml").write_text("lockfile = true\n")
+    (repo.root / ".agesecrets.toml").write_text("lockfile = true\n")
     assert _states(repo, strict=True, code=3) == {name: "unverified"}
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     envelope(repo.cli("set", "a", "--stdin", "--json", data=b"original"), "set", 0)
     assert _states(repo) == {name: "ok"}
     repo.rules({name: [second, repo.public]})
@@ -105,7 +105,7 @@ def test_lock_catches_same_count_rotation_and_ciphertext_drift(repo: Repo) -> No
     opts = ("--json", "--identity", str(repo.key))
     envelope(repo.cli("verify", *opts), "check", 0)
     envelope(repo.cli("check", "--strict", *opts), "check", 3)
-    (repo.root / "agekit.lock.json").write_text('{"version":true,"files":{}}')
+    (repo.root / "agesecrets.lock.json").write_text('{"version":true,"files":{}}')
     envelope(repo.cli("status", "--json"), "status", 2)
 
 
@@ -121,7 +121,7 @@ def test_lock_distinguishes_same_name_in_root_and_nested_rules(repo: Repo) -> No
         envelope(repo.cli("set", name, "--stdin", "--json", *flags, data=b"fixture"), "set", 0)
     assert _states(repo)[name] == "ok"
     assert _states(repo, *options) == {name: "ok"}
-    assert json.loads((repo.root / "agekit.lock.json").read_bytes())["files"].keys() == {
+    assert json.loads((repo.root / "agesecrets.lock.json").read_bytes())["files"].keys() == {
         name,
         "nested/token.age",
     }
@@ -139,7 +139,7 @@ def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) 
     envelope(result, "set", 2)
     assert json.loads(result.stdout)["error"]["code"] == "lockfile_scope"
     assert path.read_bytes() == before
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
 
 
 def test_check_json_authenticates_every_file_without_printing_plaintext(repo: Repo) -> None:
@@ -249,7 +249,7 @@ def test_armored_header_accepts_bounded_leading_whitespace_like_age(repo: Repo) 
 
 
 def test_inspection_uses_configured_personal_paths(repo: Repo) -> None:
-    (repo.root / ".agekit.toml").write_text(
+    (repo.root / ".agesecrets.toml").write_text(
         'locked_key = "backups/fixture.age"\nrecipient = "public/fixture.txt"\n'
     )
     setup = repo.tty("init", str(repo.key), "--no-op")

@@ -8,17 +8,17 @@ from pathlib import Path
 
 from . import age
 from .children import run_child
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .output import color_enabled
 
-_KEY = "AGEKIT_TEXTCONV_KEY"
+_KEY = "AGESECRETS_TEXTCONV_KEY"
 _FALLBACK = b"(not decryptable with current identity)\n"
 
 
 def require_git() -> None:
     """Check for the Git executable."""
     if not shutil.which("git"):
-        raise AgekitError("missing_git", "Install git.", ExitCode.DEPENDENCY)
+        raise AgesecretsError("missing_git", "Install git.", ExitCode.DEPENDENCY)
 
 
 def _validate_options(args: list[str]) -> None:
@@ -34,8 +34,8 @@ def _validate_options(args: list[str]) -> None:
         elif arg.startswith("-c"):
             value = arg.removeprefix("-c")
         if value.partition("=")[0].lower() in protected:
-            raise AgekitError(
-                "git_config", "Cannot override the agekit Git diff driver.", ExitCode.USAGE
+            raise AgesecretsError(
+                "git_config", "Cannot override the agesecrets Git diff driver.", ExitCode.USAGE
             )
 
 
@@ -44,7 +44,7 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
     require_git()
     if not diff:
         _validate_options(args)
-    command = shlex.join([sys.executable, "-m", "agekit", "_textconv"])
+    command = shlex.join([sys.executable, "-m", "agesecrets", "_textconv"])
     child_env = os.environ | {_KEY: str(key)}
     package_root = str(Path(__file__).resolve().parents[1])
     python_path = child_env.get("PYTHONPATH")
@@ -87,7 +87,7 @@ def textconv(path: Path) -> int:
     key = os.getenv(_KEY)
     try:
         payload = age.decrypt_bytes(path.absolute(), Path(key).absolute()) if key else _FALLBACK
-    except (AgekitError, OSError):
+    except (AgesecretsError, OSError):
         payload = _FALLBACK
     sys.stdout.buffer.write(payload)
     return 0

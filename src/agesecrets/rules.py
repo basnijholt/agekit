@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from . import files
 from .config import is_toml_rules, relative_path, safe_path
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .recipients import Recipient, parse_recipient
 
 if TYPE_CHECKING:
@@ -42,24 +42,26 @@ class Rule:
         if not self.recipients or any(
             not skip_empty or i != "empty_recipient" for i in self.issues
         ):
-            raise AgekitError(
+            raise AgesecretsError(
                 "invalid_recipients",
                 "A target rule has empty or invalid recipients.",
                 ExitCode.CHECK,
-                "Inspect agekit status; --skip-empty-recipients only skips blank entries.",
+                "Inspect agesecrets status; --skip-empty-recipients only skips blank entries.",
             )
 
 
 def _rule(base: Path, name: str, value: object) -> Rule:
     path = safe_path(base, name)
     if path.suffix != ".age" or name != path.relative_to(base).as_posix():
-        raise AgekitError("invalid_rule", "Rules must use canonical .age paths.", ExitCode.USAGE)
+        raise AgesecretsError(
+            "invalid_rule", "Rules must use canonical .age paths.", ExitCode.USAGE
+        )
     if not isinstance(value, dict):
-        raise AgekitError("invalid_rule", "Malformed rule definition.", ExitCode.USAGE)
+        raise AgesecretsError("invalid_rule", "Malformed rule definition.", ExitCode.USAGE)
     keys = value.get("publicKeys")
     armor = value.get("armor", False)
     if not isinstance(armor, bool):
-        raise AgekitError("invalid_rule", "Rule armor must be boolean.", ExitCode.USAGE)
+        raise AgesecretsError("invalid_rule", "Rule armor must be boolean.", ExitCode.USAGE)
     recipients, issues = _recipients(keys)
     return Rule(name, path, recipients, armor, issues)
 
@@ -92,8 +94,8 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     return tuple(recipients.values()), tuple(sorted(issues))
 
 
-def _invalid_rule(message: str) -> AgekitError:
-    return AgekitError("invalid_rule", message, ExitCode.USAGE)
+def _invalid_rule(message: str) -> AgesecretsError:
+    return AgesecretsError("invalid_rule", message, ExitCode.USAGE)
 
 
 def _toml_key(item: object, base: Path, cache: dict[Path, str]) -> str:
@@ -110,7 +112,7 @@ def _toml_key(item: object, base: Path, cache: dict[Path, str]) -> str:
             cache[path] = files.read_regular(path).decode("utf-8")
         return cache[path]
     except (OSError, UnicodeDecodeError):
-        raise AgekitError(
+        raise AgesecretsError(
             "rules_eval", "Failed to read recipient file referenced by rules.", ExitCode.USAGE
         ) from None
 
@@ -182,7 +184,7 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
     except (OSError, ValueError, RecursionError):
-        raise AgekitError("rules_eval", "Failed to parse TOML rules.", ExitCode.USAGE) from None
+        raise AgesecretsError("rules_eval", "Failed to parse TOML rules.", ExitCode.USAGE) from None
     if raw.keys() - {"files", "groups"}:
         raise _invalid_rule("Only files and groups are allowed in TOML rules.")
     definitions = raw.get("files")
@@ -215,14 +217,14 @@ def nix_command() -> list[str]:
         return ["nix-instantiate", "--eval", "--strict", "--json"]
     if shutil.which("nix"):
         return ["nix", "--extra-experimental-features", "nix-command", "eval", "--json", "--impure"]
-    raise AgekitError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
+    raise AgesecretsError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
 
 
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     """Load TOML or evaluate Nix once, then validate the rule map."""
     rules = config.rules
     if rules is None or not rules.is_file():
-        raise AgekitError(
+        raise AgesecretsError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
     if is_toml_rules(config.selected_rules):
@@ -248,7 +250,7 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
         if not isinstance(raw, dict):
             raise ValueError
     except ValueError:
-        raise AgekitError(
+        raise AgesecretsError(
             "rules_eval", "Failed to evaluate agenix rules.", ExitCode.USAGE
         ) from None
     return {name: _rule(rules.parent, name, value) for name, value in raw.items()}
@@ -266,7 +268,7 @@ def select_rules(rules: dict[str, Rule], names: list[str]) -> list[Rule]:
             [exact] if exact else [r for path, r in rules.items() if path.endswith(f"/{suffix}")]
         )
         if len(matches) != 1 or matches[0].name in selected:
-            raise AgekitError(
+            raise AgesecretsError(
                 "invalid_target", "Unknown, ambiguous, or duplicate rule target.", ExitCode.USAGE
             )
         selected[matches[0].name] = matches[0]

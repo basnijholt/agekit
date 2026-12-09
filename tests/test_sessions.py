@@ -116,7 +116,7 @@ Path(sys.argv[-1]).write_bytes(b'editor cleartext\\n')""",
 def test_exec_shares_one_unlock_with_nested_diff_and_check(revision_history: Repo) -> None:
     repo = revision_history
     result = repo.tty(
-        "exec", "--", "sh", "-c", "agekit --no-input diff && agekit --no-input check --json"
+        "exec", "--", "sh", "-c", "agesecrets --no-input diff && agesecrets --no-input check --json"
     )
     assert (result.code, result.prompts) == (0, 1), result.output
     assert b"+working cleartext" in result.output
@@ -131,8 +131,8 @@ def test_exec_shares_one_unlock_with_nested_diff_and_check(revision_history: Rep
             "shell-child",
             """import os
 from pathlib import Path
-assert os.environ['AGEKIT_SESSION'] == '1'
-assert Path(os.environ['AGEKIT_IDENTITY']).is_file()
+assert os.environ['AGESECRETS_SESSION'] == '1'
+assert Path(os.environ['AGESECRETS_IDENTITY']).is_file()
 raise SystemExit(38)""",
         )
     )
@@ -150,7 +150,7 @@ def test_wrong_passphrase_and_op_fingerprint_fail_without_changes(repo: Repo) ->
     assert (wrong.code, wrong.prompts) == (4, 1), wrong.output
     assert b"passphrase_failed" in wrong.output
     assert path.read_bytes() == before
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     assert not list(repo.runtime.iterdir())
     foreign, _ = repo.generate("foreign")
     calls = repo.fake_op(foreign)
@@ -159,7 +159,7 @@ def test_wrong_passphrase_and_op_fingerprint_fail_without_changes(repo: Repo) ->
     assert b"identity_mismatch" in mismatch.output
     assert calls.read_text() == "get\n"
     assert path.read_bytes() == before
-    assert not (repo.root / "agekit.lock.json").exists()
+    assert not (repo.root / "agesecrets.lock.json").exists()
     assert not list(repo.runtime.iterdir())
 
 
@@ -270,27 +270,27 @@ def test_decrypt_file_output_is_no_clobber_and_not_a_managed_path(repo: Repo) ->
 def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -> None:
     repo.backup()
     repo.fake_op()
-    stale = repo.runtime / "agekit-session-2147483647-stale"
+    stale = repo.runtime / "agesecrets-session-2147483647-stale"
     stale.mkdir(mode=0o700)
     (stale / "key").touch(mode=0o600)
-    previous = repo.runtime / f"agekit-session-{os.getpid()}-live"
+    previous = repo.runtime / f"agesecrets-session-{os.getpid()}-live"
     previous.mkdir(mode=0o700)
     repo.script(
         "probe",
         """import os
 import stat
 from pathlib import Path
-p = Path(os.environ['AGEKIT_IDENTITY'])
+p = Path(os.environ['AGESECRETS_IDENTITY'])
 assert stat.S_IMODE(p.stat().st_mode) == 0o600
 assert stat.S_IMODE(p.parent.stat().st_mode) == 0o700
 assert p.parent.parent == Path(os.environ['XDG_RUNTIME_DIR']).resolve()
-assert os.environ['AGEKIT_SESSION'] == '1'""",
+assert os.environ['AGESECRETS_SESSION'] == '1'""",
     )
     assert repo.cli("exec", "--", "probe").returncode == 0
     assert set(repo.runtime.iterdir()) == {previous}
     previous.rmdir()
     argv = [
-        "agekit",
+        "agesecrets",
         "exec",
         "--",
         sys.executable,
@@ -331,10 +331,10 @@ assert os.environ['AGEKIT_SESSION'] == '1'""",
 def test_textconv_never_uses_ambient_identity_or_op(repo: Repo) -> None:
     calls = repo.fake_op()
     path = repo.encrypt("a.age", b"fixture payload")
-    repo.paths["AGEKIT_IDENTITY"] = str(repo.key)
+    repo.paths["AGESECRETS_IDENTITY"] = str(repo.key)
     fallback = b"(not decryptable with current identity)\n"
     assert repo.cli("_textconv", str(path)).stdout == fallback
-    repo.paths["AGEKIT_TEXTCONV_KEY"] = str(repo.key)
+    repo.paths["AGESECRETS_TEXTCONV_KEY"] = str(repo.key)
     assert repo.cli("_textconv", str(path)).stdout == b"fixture payload"
     assert not calls.exists()
 
@@ -375,10 +375,10 @@ def test_exec_ssh_1password_override_precedence(
     calls = repo.fake_op()
     repo.paths["SSH_CONNECTION"] = "fixture"
     if op_env is not None:
-        repo.paths["AGEKIT_OP_OVER_SSH"] = op_env
+        repo.paths["AGESECRETS_OP_OVER_SSH"] = op_env
     if toml_override:
-        (repo.root / ".agekit.toml").write_text("op_over_ssh = true\n")
-    result = repo.tty(*flags, "exec", "--", "sh", "-c", 'test "$AGEKIT_SESSION" = 1')
+        (repo.root / ".agesecrets.toml").write_text("op_over_ssh = true\n")
+    result = repo.tty(*flags, "exec", "--", "sh", "-c", 'test "$AGESECRETS_SESSION" = 1')
     assert (result.code, result.prompts) == (0, 0 if uses_op else 1), result.output
     if uses_op:
         assert calls.read_text() == "get\n"

@@ -45,5 +45,5 @@ repos:
           docs/index.md docs/getting-started.md docs/commands.md
           docs/cli-reference.md docs/configuration.md docs/security.md
         language: system
-        files: ^(README\.md|docs/.*\.md|src/agekit/arguments\.py)$
+        files: ^(README\.md|docs/.*\.md|src/agesecrets/arguments\.py)$
         pass_filenames: false

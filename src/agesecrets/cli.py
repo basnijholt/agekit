@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from . import checks, operations
 from .arguments import parse_args, split_argv
 from .config import RepoConfig, load_config
-from .errors import AgekitError, ExitCode
+from .errors import AgesecretsError, ExitCode
 from .gitdiff import textconv
 from .output import Result, emit
 
@@ -52,13 +52,13 @@ def main(argv: list[str] | None = None) -> int:
         command, json_output = args.command, args.json
         setup_started = True
         result = _dispatch(load_config(args), args)
-    except AgekitError as exc:
+    except AgesecretsError as exc:
         result = Result(error=exc)
     except KeyboardInterrupt:
-        result = Result(error=AgekitError("interrupted", "Interrupted.", ExitCode.INTERRUPTED))
+        result = Result(error=AgesecretsError("interrupted", "Interrupted.", ExitCode.INTERRUPTED))
     except OSError:
         result = Result(
-            error=AgekitError(
+            error=AgesecretsError(
                 "io_error", "A filesystem or subprocess operation failed.", ExitCode.RUNTIME
             )
         )
