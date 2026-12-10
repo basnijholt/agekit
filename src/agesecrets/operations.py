@@ -207,6 +207,21 @@ def _op_create(config: "RepoConfig", key: Path) -> None:
     )
 
 
+def _merge_gitattributes(attributes: bytes) -> bytes:
+    lines = attributes.splitlines(keepends=True)
+    required = [[b"*.age", b"diff=age"], [b"keys/*.age", b"-diff"]]
+    prefix, suffix = lines[: -len(required)], lines[-len(required) :]
+    if [line.split() for line in suffix] == required and all(
+        line.split() not in required for line in prefix
+    ):
+        return attributes
+
+    kept = b"".join(line for line in lines if line.split() not in required)
+    if kept and not kept.endswith(b"\n"):
+        kept += b"\n"
+    return kept + b"*.age diff=age\nkeys/*.age -diff\n"
+
+
 def init(config: "RepoConfig", args: "Namespace") -> Result:
     """Generate or import a PQ key, then commit only its recipient and backup locally."""
     recipient = config.recipient or safe_path(config.root, f"recipients/{config.name}.txt")
@@ -249,12 +264,7 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
                 )
             locked = Path(directory) / "backup"
             age.encrypt_passphrase_file(key, locked, no_input=config.no_input)
-            attributes = attrs.read_bytes() if attrs.exists() else b""
-            lines = [line.split() for line in attributes.splitlines()]
-            required = [[b"*.age", b"diff=age"], [b"keys/*.age", b"-diff"]]
-            if lines[-len(required) :] != required:
-                attributes = attributes.rstrip(b"\n") + (b"\n" if attributes else b"")
-                attributes += b"*.age diff=age\nkeys/*.age -diff\n"
+            attributes = _merge_gitattributes(attrs.read_bytes() if attrs.exists() else b"")
             if use_op:
                 _op_create(config, key)
             replace_files(

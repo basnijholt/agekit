@@ -8,6 +8,7 @@ import pytest
 from tests.support import Repo, envelope
 
 _CANARY = b"synthetic-private-content\x00\xff\n"
+_AGE_ATTRIBUTES = b"*.age diff=age\nkeys/*.age -diff\n"
 
 
 def _decrypt(repo: Repo, name: str, key: Path | None = None) -> bytes:
@@ -21,7 +22,6 @@ def test_init_two_prompts_and_import_preserves_identity(repo: Repo) -> None:
     assert (repo.root / "recipients/fixture.txt").read_text() == repo.public + "\n"
     backup = repo.root / "keys/fixture-pq.key.age"
     assert backup.read_bytes().startswith(b"-----BEGIN AGE ENCRYPTED FILE-----\n")
-    assert (repo.root / ".gitattributes").read_text() == "*.age diff=age\nkeys/*.age -diff\n"
     repo.rules({"secrets/a.age": [repo.public]})
     repo.encrypt("secrets/a.age", b"round trip")
     result = repo.tty("decrypt", "a", "--stdout")
@@ -32,6 +32,40 @@ def test_init_two_prompts_and_import_preserves_identity(repo: Repo) -> None:
     assert (result.code, result.prompts) == (0, 2), result.output
     assert (repo.root / "recipients/other.txt").read_text().startswith("age1pq1")
     assert list(repo.runtime.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(None, _AGE_ATTRIBUTES, id="missing"),
+        pytest.param(b"", _AGE_ATTRIBUTES, id="empty"),
+        pytest.param(b"*.age diff=age\n", _AGE_ATTRIBUTES, id="single-rule"),
+        pytest.param(b"*.age diff=age", _AGE_ATTRIBUTES, id="single-rule-no-newline"),
+        pytest.param(b"*.age\tdiff=age\n", _AGE_ATTRIBUTES, id="single-rule-with-tab"),
+        pytest.param(
+            b"# Keep\r\n*.age\tdiff=age\r\nkeys/*.age -diff",
+            b"# Keep\r\n*.age\tdiff=age\r\nkeys/*.age -diff",
+            id="already-at-end",
+        ),
+        pytest.param(
+            b"*.age\tdiff=age\nkeys/*.age  -diff\n# Keep\r\n\n" + _AGE_ATTRIBUTES,
+            b"# Keep\r\n\n" + _AGE_ATTRIBUTES,
+            id="earlier-duplicates",
+        ),
+        pytest.param(
+            b"# Keep \r\n" + _AGE_ATTRIBUTES + b"*.age -diff\n\nfoo.age diff=other",
+            b"# Keep \r\n*.age -diff\n\nfoo.age diff=other\n" + _AGE_ATTRIBUTES,
+            id="move-after-overrides",
+        ),
+    ],
+)
+def test_init_merges_gitattributes(repo: Repo, before: bytes | None, after: bytes) -> None:
+    attrs = repo.root / ".gitattributes"
+    if before is not None:
+        attrs.write_bytes(before)
+    result = repo.tty("init", str(repo.key), "--no-op", "--yes")
+    assert (result.code, result.prompts) == (0, 2), result.output
+    assert attrs.read_bytes() == after
 
 
 def test_init_op_create_uses_configured_document_and_keeps_key(repo: Repo) -> None:
