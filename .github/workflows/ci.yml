@@ -41,3 +41,13 @@ jobs:
       - run: uv sync --locked --group dev
       - run: nix shell nixpkgs#age --command uv run pytest -vv
       - run: uv build
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check --print-build-logs
+      - run: nix build --no-link

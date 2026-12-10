@@ -21,7 +21,11 @@ agesecrets manages `secrets.nix` / `agenix-rules.nix` or `secrets.toml` and the 
 <!-- SECTION:quickstart:START -->
 ## 30-second start
 
-Install from PyPI with `uv tool install agesecrets`, or run `scripts/agesecrets` from a local agesecrets checkout (requires `uv`). Then, from a trusted Git checkout:
+- **PyPI:** `uv tool install agesecrets` (requires `age` ≥ 1.3 and Git).
+- **Nix:** Try `nix run github:basnijholt/agesecrets -- --help`, or install with `nix profile install github:basnijholt/agesecrets`. The Nix package supplies `age` and a Git fallback.
+- **Local checkout:** Run `scripts/agesecrets` (requires `uv`, `age` ≥ 1.3, and Git).
+
+Run the commands below from a trusted Git checkout. If using `nix run`, replace `agesecrets` in each command with `nix run github:basnijholt/agesecrets --`.
 
 ```sh
 agesecrets init --no-op           # Pick and confirm a passphrase.
