@@ -45,11 +45,12 @@ def test_passphrase_interruption_restores_terminal_echo(
         repo.root,
         repo.paths,
         action=(b":", sig),
+        wait_noecho=True,
     )
     assert (result.code, result.prompts) == (128 + sig, 1), result.output
     assert result.echo_restored
     assert not list(repo.runtime.iterdir())
-    assert not list((repo.sandbox / "tmp").glob("agesecrets-init-*"))
+    assert not list((repo.sandbox / "tmp").glob("agesecrets-*"))
     assert before == {path: path.read_bytes() for path in repo.root.rglob("*") if path.is_file()}
 
 
@@ -231,6 +232,7 @@ time.sleep(10)""",
 
 def test_git_sigint_stops_git_before_session_cleanup_without_tty(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public]})
+    repo.run("git", "commit", "--allow-empty", "-qm", "fixture")
     repo.fake_op()
     shutdown = repo.sandbox / "git-interrupted"
     git = repo.sandbox / "bin/git"
@@ -253,7 +255,7 @@ print(os.getpgrp(), flush=True)
 raise SystemExit(git.wait())""",
     )
     with subprocess.Popen(  # noqa: S603
-        [str(repo.sandbox / "bin/agesecrets"), "git", "hash-object", "--stdin"],
+        [str(repo.sandbox / "bin/agesecrets"), "git", "log", "--stdin"],
         cwd=repo.root,
         env=repo.paths,
         stdin=subprocess.PIPE,
@@ -306,8 +308,10 @@ assert all(os.isatty(fd) for fd in range(3))""",
     assert (result.code, result.prompts) == (0, 0), result.output
     assert result.output.count(b"fixture canary") == 2
     assert b"fixture canary" not in stdout.read_bytes()
-    assert not stderr.read_bytes()
-    assert json.loads(stdout.read_bytes())["ok"] is True
+    assert stderr.read_bytes() == b"warning: Editor may persist plaintext outside the session.\n"
+    body = json.loads(stdout.read_bytes())
+    assert body["ok"] is True
+    assert [w["code"] for w in body["warnings"]] == ["editor_unhardened"]
 
 
 def test_exec_pipeline_leaves_terminal_with_shell_job(repo: Repo) -> None:

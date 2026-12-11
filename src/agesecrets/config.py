@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -11,6 +12,9 @@ from .errors import AgesecretsError, ExitCode
 
 if TYPE_CHECKING:
     from argparse import Namespace
+
+_USER_ONLY = {"identity", "op_over_ssh", "skip_empty_recipients", "require_pq"}
+_MAX_CONFIG_LINKS = 40
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +35,7 @@ class RepoConfig:
     no_input: bool = False
     write_lock: bool = False
     skip_empty_recipients: bool = False
+    require_pq: bool = True
     rules_source: Path | None = None  # Explicit filename before resolving symlinks.
 
     @property
@@ -57,7 +62,7 @@ def relative_path(value: str) -> Path:
 
 
 def safe_path(base: Path, value: str) -> Path:
-    """Resolve a relative path without traversing symlinks or parent directories."""
+    """Validate a relative path without traversing symlinks."""
     result = base
     for part in relative_path(value).parts:
         result /= part
@@ -66,6 +71,22 @@ def safe_path(base: Path, value: str) -> Path:
                 "unsafe_path", "Repository paths cannot use symlinks.", ExitCode.USAGE
             )
     return result
+
+
+def resolve_discovered_rules(path: Path, root: Path) -> Path:
+    """Resolve a discovered rules path without letting it escape the repository."""
+    try:
+        try:
+            target = path.resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            target = path.resolve()
+        if target.is_relative_to(root):
+            return target
+    except (OSError, RuntimeError):
+        pass
+    raise AgesecretsError(
+        "unsafe_path", "Discovered rules must stay inside the repository.", ExitCode.USAGE
+    ) from None
 
 
 def _git_root(start: Path) -> Path | None:
@@ -77,40 +98,25 @@ def is_toml_rules(path: Path | None) -> bool:
     return path is not None and path.suffix.lower() == ".toml"
 
 
-def _rules_paths(
-    start: Path, root: Path, override: object, configured: object
-) -> tuple[Path | None, Path | None]:
-    """Select a rules file and retain the explicit path for format detection."""
-    explicit = _text(override)
-    if explicit is not None:
-        source = start / explicit
-    elif (configured_path := _text(configured)) is not None:
-        source = root / configured_path
-    else:
-        return _discover_rules(start, root), None
-    if is_toml_rules(source):
-        # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
-        return source.parent.resolve() / source.name, source
-    return source.resolve(), source
-
-
 def _discover_rules(start: Path, root: Path) -> Path | None:
-    ancestors = start.relative_to(root).parts
-    return next(
-        (
-            p
-            for p in (
-                start / "agenix-rules.nix",
-                start / "secrets.nix",
-                *((start.parents[i] / "agenix-rules.nix") for i in range(len(ancestors))),
-                root / "secrets.nix",
-                start / "secrets.toml",
-                root / "secrets.toml",
-            )
-            if p.is_file()
-        ),
-        None,
-    )
+    depth = len(start.relative_to(root).parts)
+    for path in (
+        start / "agenix-rules.nix",
+        start / "secrets.nix",
+        *(parent / "agenix-rules.nix" for parent in start.parents[:depth]),
+        root / "secrets.nix",
+        start / "secrets.toml",
+        root / "secrets.toml",
+    ):
+        if path.is_symlink():
+            try:
+                resolve_discovered_rules(path, root)
+            except AgesecretsError:
+                # Preserve unsafe selections so doctor reports them as findings.
+                return path
+        if path.is_file():
+            return path
+    return None
 
 
 def _personal(root: Path, name: str | None) -> tuple[str, Path | None, Path | None]:
@@ -145,23 +151,133 @@ def _boolean(value: object) -> bool:
     raise AgesecretsError("config", "Expected a boolean setting.", ExitCode.USAGE)
 
 
+def _read_settings(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as stream:
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError, RecursionError):
+        raise AgesecretsError("config", "Cannot read agesecrets config.", ExitCode.USAGE) from None
+
+
+def _user_config_path() -> Path | None:
+    config_home = Path(os.getenv("XDG_CONFIG_HOME") or ".")
+    if not config_home.is_absolute():
+        try:
+            config_home = Path.home() / ".config"
+        except RuntimeError:
+            return None
+    return config_home / "agesecrets/config.toml"
+
+
+def _trusted_config_path(path: Path) -> Path:
+    owners = {os.geteuid(), 0}
+    # Validate each link before following it, including intervening directories.
+    # Symlink mode bits have no meaning here.
+    pending, base, links = list(reversed(path.absolute().parts)), Path(), 0
+    while pending and links < _MAX_CONFIG_LINKS:
+        part = pending.pop()
+        candidate = base / part
+        info = candidate.lstat()
+        if info.st_uid not in owners:
+            break
+        if stat.S_ISLNK(info.st_mode):
+            pending.extend(reversed(candidate.readlink().parts))
+            links += 1
+        elif pending:
+            if not stat.S_ISDIR(info.st_mode) or (
+                info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+            ):
+                break
+            base = base.parent if part == ".." else candidate
+        elif stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022:
+            return candidate
+    raise _unsafe_user_config()
+
+
+def _user_settings(path: Path | None) -> dict[str, object]:
+    if path is None:
+        return {}
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+        return _read_settings(_trusted_config_path(path))
+    except OSError:
+        raise _unsafe_user_config() from None
+
+
+def _unsafe_user_config() -> AgesecretsError:
+    return AgesecretsError(
+        "config",
+        "User config or a parent directory has unsafe ownership or permissions.",
+        ExitCode.USAGE,
+    )
+
+
+def _rules_paths(
+    start: Path, root: Path, override: object, user: object, repo: object
+) -> tuple[Path | None, Path | None]:
+    """Select a rules file and retain the explicit path for format detection."""
+    if (explicit := _text(override)) is not None:
+        source = start / explicit
+    elif (configured := _text(user)) is not None:
+        source = root / configured
+    elif (relative := _text(repo)) is not None:
+        source = safe_path(root, relative)
+    else:
+        # Keep discovered ciphertexts beside the discovery path, not the symlink target.
+        return _discover_rules(start, root), None
+    if is_toml_rules(source):
+        # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
+        return _resolve_config_path(source.parent) / source.name, source
+    return _resolve_config_path(source), source
+
+
+def _resolve_config_path(path: Path, *, user_dir: Path | None = None) -> Path:
+    try:
+        return (user_dir / path.expanduser() if user_dir is not None else path).resolve()
+    except (OSError, RuntimeError):
+        raise AgesecretsError(
+            "config", "Cannot resolve agesecrets config path.", ExitCode.USAGE
+        ) from None
+
+
+def _identity_path(
+    explicit: str | None, configured: object, start: Path, user_dir: Path
+) -> Path | None:
+    value = _text(explicit if explicit is not None else configured)
+    if value is None:
+        return None
+    if explicit is not None:
+        return _resolve_config_path(start / value)
+    return _resolve_config_path(Path(value), user_dir=user_dir)
+
+
 def load_config(args: "Namespace") -> RepoConfig:
-    """Apply CLI, environment, TOML, and discovery in that order."""
-    start = Path(
-        getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd()
-    ).resolve()
+    """Apply CLI, environment, user config, repo config, then discovery and defaults."""
+    start = _resolve_config_path(
+        Path(getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd())
+    )
     if not start.is_dir():
         raise AgesecretsError("config", "Repository directory does not exist.", ExitCode.USAGE)
     root = _git_root(start) or start
-    settings = safe_path(root, ".agesecrets.toml")
-    try:
-        raw = tomllib.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
-    except (ValueError, OSError):
-        raise AgesecretsError("config", "Cannot read .agesecrets.toml.", ExitCode.USAGE) from None
+    repo = _read_settings(safe_path(root, ".agesecrets.toml"))
+    if _USER_ONLY & repo.keys():
+        raise AgesecretsError(
+            "config",
+            "Set identity, op_over_ssh, skip_empty_recipients, and require_pq outside repo config.",
+            ExitCode.USAGE,
+        )
+    user_path = _user_config_path()
+    user = _user_settings(user_path)
+    settings = repo | user
 
     def option(key: str, *, default: object = None) -> object:
         value = os.getenv(f"AGESECRETS_{key.upper()}")
-        return getattr(args, key, raw.get(key, default) if value is None else value)
+        return getattr(args, key, settings.get(key, default) if value is None else value)
 
     def personal_path(key: str, fallback: Path | None) -> Path | None:
         value = _text(option(key))
@@ -174,24 +290,27 @@ def load_config(args: "Namespace") -> RepoConfig:
         timeout = float(timeout_value)
         if not 0 < timeout < float("inf"):
             raise ValueError
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         raise AgesecretsError(
             "config", "op_timeout must be a positive number.", ExitCode.USAGE
         ) from None
     name, recipient, locked = _personal(root, _text(option("name")))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise AgesecretsError("config", "Invalid personal key name.", ExitCode.USAGE)
-    cli_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
-    identity = _text(cli_identity if cli_identity is not None else raw.get("identity"))
+    cli_identity = getattr(args, "identity", None)
+    explicit_identity = (
+        cli_identity if cli_identity is not None else (os.getenv("AGESECRETS_IDENTITY") or None)
+    )
     rules, rules_source = _rules_paths(
         start,
         root,
-        getattr(args, "rules", None)
-        or os.getenv("AGENIX_RULES")
-        or os.getenv("RULES")
-        or os.getenv("AGESECRETS_RULES"),
-        raw.get("rules"),
+        getattr(args, "rules", None) or os.getenv("AGENIX_RULES") or os.getenv("AGESECRETS_RULES"),
+        user.get("rules"),
+        repo.get("rules"),
     )
+    document = _text(option("op_document", default="age-pq-key")) or "age-pq-key"
+    if document.startswith("-"):
+        raise AgesecretsError("config", "op_document cannot start with '-'.", ExitCode.USAGE)
     return RepoConfig(
         start=start,
         root=root,
@@ -199,11 +318,11 @@ def load_config(args: "Namespace") -> RepoConfig:
         rules_source=rules_source,
         recipient=personal_path("recipient", recipient),
         locked_key=personal_path("locked_key", locked),
-        identity=((start if cli_identity is not None else root) / identity).resolve()
-        if identity
-        else None,
+        identity=_identity_path(
+            explicit_identity, user.get("identity"), start, user_path.parent if user_path else start
+        ),
         name=name,
-        op_document=_text(option("op_document", default="age-pq-key")) or "age-pq-key",
+        op_document=document,
         op_timeout=timeout,
         op_over_ssh=_boolean(option("op_over_ssh", default=False)),
         no_op=_boolean(option("no_op", default=False)),
@@ -211,4 +330,5 @@ def load_config(args: "Namespace") -> RepoConfig:
         write_lock=_boolean(option("write_lock", default=False))
         or _boolean(option("lockfile", default=False)),
         skip_empty_recipients=_boolean(option("skip_empty_recipients", default=False)),
+        require_pq=_boolean(option("require_pq", default=True)),
     )

@@ -13,13 +13,15 @@ from .config import safe_path
 from .errors import AgesecretsError, ExitCode
 from .gitdiff import require_git
 from .header import read_header
-from .manifest import ciphertext_digest, fingerprints, load_manifest
+from .manifest import LOCKFILE, fingerprints, load_manifest
 from .output import CheckFinding, Result
-from .recipients import parse_recipient
-from .rules import evaluate_rules, is_toml_rules, nix_command
+from .recipients import PQ_KINDS, STANZA_KIND, mixes_pq, parse_recipient
+from .rules import evaluate_rules, nix_command
 from .session import KeySession, op_skipped_for_ssh
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .config import RepoConfig
     from .manifest import Manifest
     from .rules import Rule
@@ -30,8 +32,12 @@ _ISSUES = {
     "invalid_recipients": "Rule must provide a list of recipients.",
     "duplicate_recipient": "Rule repeats a recipient.",
     "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
+    "non_pq_recipient": "Rule contains a non-post-quantum recipient.",
 }
-_NATIVE = {"mlkem768x25519", "X25519", "ssh-ed25519", "ssh-rsa", "scrypt"}
+_HEADER_FINDINGS = {
+    "invalid_header": "Managed ciphertext has an invalid age header.",
+    "non_pq_stanza": "Managed ciphertext has non-post-quantum recipient stanzas.",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,21 +49,31 @@ class FileStatus:
     reason: str | None = None
 
 
-def inspect_file(rule: "Rule", lock: "Manifest") -> FileStatus:
-    """Classify a file by its observable shape and optional manifest entry."""
-    if not rule.path.exists():
-        return FileStatus(rule.name, "missing")
+def _header_issue(rule: "Rule", *, require_pq: bool, check_shape: bool) -> str | None:
     try:
         if not rule.path.is_file():
             raise ValueError
         header = read_header(rule.path)
     except (OSError, ValueError):
-        return FileStatus(rule.name, "stale", "invalid_header")
-    actual = Counter(t if t in _NATIVE else "plugin" for t in header.stanza_types)
-    expected = Counter(r.kind for r in rule.recipients)
-    tags = Counter((r.kind, r.tag) for r in rule.recipients if r.tag is not None)
-    if header.armor != rule.armor or actual != expected or Counter(header.ssh_tags) != tags:
-        return FileStatus(rule.name, "stale", "shape_mismatch")
+        return "invalid_header"
+    kinds = tuple(STANZA_KIND.get(kind, "plugin") for kind in header.stanza_types)
+    if check_shape:
+        actual = Counter(kinds)
+        expected = Counter(r.kind for r in rule.recipients)
+        tags = Counter((r.kind, r.tag) for r in rule.recipients if r.tag is not None)
+        if header.armor != rule.armor or actual != expected or Counter(header.ssh_tags) != tags:
+            return "shape_mismatch"
+    if require_pq and (not kinds or not PQ_KINDS.issuperset(kinds)):
+        return "non_pq_stanza"
+    return None
+
+
+def inspect_file(rule: "Rule", lock: "Manifest", *, require_pq: bool) -> FileStatus:
+    """Classify a file by its observable shape and optional manifest entry."""
+    if not rule.path.exists():
+        return FileStatus(rule.name, "missing")
+    if issue := _header_issue(rule, require_pq=require_pq, check_shape=True):
+        return FileStatus(rule.name, "stale", issue)
     return _lock_status(rule, lock)
 
 
@@ -67,10 +83,10 @@ def _lock_status(rule: "Rule", lock: "Manifest") -> FileStatus:
     entry = lock.entry_for(rule)
     if entry is None:
         return FileStatus(rule.name, "unverified", "no_lock_entry")
+    if not entry.matches_ciphertext(rule.path):
+        return FileStatus(rule.name, "unverified", "ciphertext_changed")
     if entry.armor != rule.armor or entry.recipients != fingerprints(rule):
         return FileStatus(rule.name, "stale", "lock_metadata_mismatch")
-    if entry.ciphertext_sha256 != ciphertext_digest(rule.path):
-        return FileStatus(rule.name, "unverified", "ciphertext_changed")
     return FileStatus(rule.name, "ok")
 
 
@@ -107,7 +123,7 @@ def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result
     rules = evaluate_rules(config)
     lock = load_manifest(config)
     assert config.rules is not None  # noqa: S101
-    files = [inspect_file(rule, lock) for rule in rules.values()]
+    files = [inspect_file(rule, lock, require_pq=config.require_pq) for rule in rules.values()]
     files.extend(_orphans(config.rules.parent, rules, config.locked_key))
     warnings = _rule_findings(rules)
     failure = bool(warnings) or any(s.status in {"missing", "stale"} for s in files)
@@ -210,7 +226,12 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
             if not value.strip():
                 warnings.append(CheckFinding("empty_recipient", "Recipient file is empty.", name))
                 continue
-            kinds.add(parse_recipient(value).kind)
+            kind = parse_recipient(value).kind
+            kinds.add(kind)
+            if config.require_pq and kind not in PQ_KINDS:
+                warnings.append(
+                    CheckFinding("non_pq_recipient", "Recipient file is not post-quantum.", name)
+                )
         except (AgesecretsError, OSError, ValueError):
             warnings.append(
                 CheckFinding(
@@ -219,7 +240,7 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
                     name if name.isprintable() else None,
                 )
             )
-    if "mlkem768x25519" in kinds and len(kinds) > 1:
+    if mixes_pq(kinds):
         warnings.append(
             CheckFinding("mixed_recipients", "Recipient files mix post-quantum and classic keys.")
         )
@@ -243,31 +264,54 @@ def _backup_findings(config: "RepoConfig") -> list[CheckFinding]:
     return findings
 
 
+def ciphertext_findings(rules: "Iterable[Rule]", *, require_pq: bool) -> list[CheckFinding]:
+    """Check existing headers against the PQ policy, independently of rule shape."""
+    if not require_pq:
+        return []
+    return [
+        CheckFinding(issue, _HEADER_FINDINGS[issue], rule.name)
+        for rule in rules
+        if rule.path.exists() and (issue := _header_issue(rule, require_pq=True, check_shape=False))
+    ]
+
+
+def _lockfile_findings(config: "RepoConfig") -> tuple[list[CheckFinding], list[CheckFinding]]:
+    try:
+        exists = load_manifest(config).exists
+    except AgesecretsError as exc:
+        return [CheckFinding(exc.code, exc.message, LOCKFILE)], []
+    if exists or (config.rules is not None and not config.rules.parent.is_relative_to(config.root)):
+        return [], []
+    return [], [
+        CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
+    ]
+
+
 def doctor(config: "RepoConfig") -> Result:
-    """Check dependencies, Git settings, rules, recipients and backup headers."""
+    """Check dependencies, Git settings, rules, recipients and ciphertext headers."""
     errors = []
-    has_rules = config.rules is not None and config.rules.is_file()
-    needs_nix = has_rules and not is_toml_rules(config.selected_rules)
     tools: dict[str, bool] = {"op": shutil.which("op") is not None}
     for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
         try:
             probe()
             tools[name] = True
         except AgesecretsError as exc:
-            if name != "nix" or needs_nix:
+            if name != "nix":
                 errors.append(CheckFinding(exc.code, exc.message))
             tools[name] = False
     rules = {}
-    if not needs_nix or tools["nix"]:
-        try:
-            rules = evaluate_rules(config)
-            errors.extend(_rule_findings(rules))
-        except AgesecretsError as exc:
-            errors.append(CheckFinding(exc.code, exc.message))
+    try:
+        rules = evaluate_rules(config)
+        errors.extend(_rule_findings(rules))
+    except AgesecretsError as exc:
+        errors.append(CheckFinding(exc.code, exc.message))
+    errors.extend(ciphertext_findings(rules.values(), require_pq=config.require_pq))
     if tools["git"]:
         errors.extend(_git_findings(config, rules))
     errors.extend(_recipient_findings(config))
     errors.extend(_backup_findings(config))
+    lock_errors, lock_warnings = _lockfile_findings(config)
+    errors.extend(lock_errors)
     warnings = errors.copy()
     if not tools["op"]:
         warnings.append(CheckFinding("optional_op", "1Password CLI is not installed (optional)."))
@@ -278,14 +322,17 @@ def doctor(config: "RepoConfig") -> Result:
                 "1Password CLI is skipped in an SSH session (use --op-over-ssh to allow).",
             )
         )
-    error = None
-    if errors:
-        exit_code = (
-            ExitCode.DEPENDENCY
-            if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
-            else ExitCode.CHECK
-        )
-        error = AgesecretsError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+    warnings.extend(lock_warnings)
+    exit_code = (
+        ExitCode.DEPENDENCY
+        if not tools["age"] or not tools["git"] or any(f.code == "missing_nix" for f in errors)
+        else ExitCode.CHECK
+    )
+    error = (
+        AgesecretsError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+        if errors
+        else None
+    )
     return Result(
         {"tools": tools}, tuple(warnings), () if error else ("Environment checks passed.",), error
     )

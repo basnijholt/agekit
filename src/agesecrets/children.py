@@ -204,8 +204,8 @@ def run_child(
     return 128 - status if status < 0 else status
 
 
-def run_editor(path: Path, cwd: Path) -> int:
-    """Launch the configured editor, disabling common Vim persistence features."""
+def editor_command() -> tuple[list[str], bool]:
+    """Resolve the editor command and disable common Vim persistence features."""
     try:
         command = shlex.split(os.getenv("VISUAL") or os.getenv("EDITOR") or "vi")
         if not command:
@@ -214,7 +214,8 @@ def run_editor(path: Path, cwd: Path) -> int:
         raise AgesecretsError(
             "invalid_editor", "VISUAL or EDITOR is not a valid command.", ExitCode.USAGE
         ) from None
-    if Path(command[0]).name in {"vi", "vim", "nvim"}:
+    hardened = Path(command[0]).name in {"vi", "vim", "nvim"}
+    if hardened:
         command.extend(
             [
                 "-u",
@@ -226,4 +227,4 @@ def run_editor(path: Path, cwd: Path) -> int:
                 "set nobackup nowritebackup noundofile noswapfile nomodeline",
             ]
         )
-    return run_child([*command, str(path)], cwd, terminal_io=True)
+    return command, hardened

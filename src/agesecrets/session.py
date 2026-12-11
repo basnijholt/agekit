@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Self
 
 from . import age
 from .errors import AgesecretsError, ExitCode
-from .files import private_file
+from .files import private_file, require_private_identity
 from .recipients import parse_recipient
 
 if TYPE_CHECKING:
@@ -76,11 +76,12 @@ def op_enabled(config: RepoConfig) -> bool:
     )
 
 
-def _from_op(document: str, timeout: float) -> bytes | None:
+def run_op(args: list[str], timeout: float, *, capture: bool = False) -> tuple[int, bytes | None]:
+    """Run 1Password in a process group and stop it on timeout or interruption."""
     with subprocess.Popen(  # noqa: S603
-        ["op", "document", "get", document],  # noqa: S607
+        ["op", *args],  # noqa: S607
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as process:
@@ -90,16 +91,24 @@ def _from_op(document: str, timeout: float) -> bytes | None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             raise
-        return data if process.returncode == 0 else None
+        return process.returncode, data
+
+
+def _from_op(document: str, timeout: float) -> bytes | None:
+    status, data = run_op(["document", "get", "--", document], timeout, capture=True)
+    return data if status == 0 else None
 
 
 class KeySession:
     """Resolve and verify an identity only on first use within a context."""
 
-    def __init__(self, config: RepoConfig, rules: dict[str, Rule]) -> None:
+    def __init__(
+        self, config: RepoConfig, rules: dict[str, Rule], *, allow_retired_identity: bool = False
+    ) -> None:
         """Store verification inputs without unlocking or writing a key."""
         self._config = config
         self._rules = rules
+        self._allow_retired_identity = allow_retired_identity
         self._key: Path | None = None
         self._temp: tempfile.TemporaryDirectory[str] | None = None
         self._root = _runtime_root()
@@ -119,7 +128,7 @@ class KeySession:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        """Remove only identities owned by this session and restore signal handlers."""
+        """Remove session-owned temporary files and restore signal handlers."""
         self._cleanup()
 
     def _cleanup(self) -> None:
@@ -133,12 +142,16 @@ class KeySession:
                 signal.signal(sig, handler)
             self._handlers.clear()
 
-    def _destination(self) -> Path:
+    def _directory(self) -> Path:
         if self._temp is None:
             self._temp = tempfile.TemporaryDirectory(
                 prefix=f"{_PREFIX}{os.getpid()}-", dir=self._root
             )
-        return Path(self._temp.name) / "key"
+        return Path(self._temp.name)
+
+    def temp_dir(self, prefix: str) -> tempfile.TemporaryDirectory[str]:
+        """Create a private work directory inside this session's reaped directory."""
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=self._directory())
 
     def _verify(self, path: Path) -> None:
         recipient_file = self._config.recipient
@@ -166,7 +179,7 @@ class KeySession:
                 "missing_identity", "Encrypted identity file does not exist.", ExitCode.AUTH
             )
         age.require_age()
-        dest = self._destination()
+        dest = self._directory() / "key"
         age.decrypt_passphrase_file(path, dest, no_input=self._config.no_input)
         return dest
 
@@ -176,18 +189,7 @@ class KeySession:
             path = config.identity
             if path.suffix == ".age":
                 return self._unlock_file(path)
-            try:
-                info = path.stat()
-            except OSError:
-                raise AgesecretsError(
-                    "missing_identity", "Identity file does not exist.", ExitCode.AUTH
-                ) from None
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise AgesecretsError(
-                    "identity_permissions",
-                    "Plaintext identity must be an owner-only regular file.",
-                    ExitCode.AUTH,
-                )
+            require_private_identity(path)
             age.require_age()
             return path
         if op_enabled(config):
@@ -197,7 +199,7 @@ class KeySession:
                 data = None
             if data is not None:
                 age.require_age()
-                dest = self._destination()
+                dest = self._directory() / "key"
                 with private_file(dest) as stream:
                     stream.write(data)
                 return dest
@@ -217,6 +219,7 @@ class KeySession:
             raise RuntimeError("KeySession must be entered before unlocking.")
         if self._key is None:
             path = self._resolve()
-            self._verify(path)
+            if not (self._allow_retired_identity and self._config.identity is not None):
+                self._verify(path)
             self._key = path
         return self._key

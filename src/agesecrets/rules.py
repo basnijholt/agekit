@@ -1,6 +1,7 @@
 """Load Nix or TOML rules and validate paths and recipients."""
 
 import json
+import os
 import shutil
 import subprocess
 import tomllib
@@ -10,9 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 from . import files
-from .config import is_toml_rules, relative_path, safe_path
+from .config import is_toml_rules, relative_path, resolve_discovered_rules, safe_path
 from .errors import AgesecretsError, ExitCode
-from .recipients import Recipient, parse_recipient
+from .recipients import PQ_KINDS, Recipient, mixes_pq, parse_recipient
 
 if TYPE_CHECKING:
     from .config import RepoConfig
@@ -24,6 +25,32 @@ _EXPRESSION = (
     "(_: r: { publicKeys = r.publicKeys or null; armor = r.armor or false; }) (import rulesFile)"
 )
 _MAX_GROUP_VISITS = 2
+_NIX_OPTIONS = (
+    ("restrict-eval", "true"),
+    ("allow-import-from-derivation", "false"),
+    ("allowed-uris", ""),
+    ("flake-registry", ""),
+    ("accept-flake-config", "false"),
+    ("allow-unsafe-native-code-during-evaluation", "false"),
+    ("extra-experimental-features", ""),
+)
+_NIX_RESTRICTIONS = [
+    "--store",
+    "dummy://",
+    *(arg for pair in _NIX_OPTIONS for arg in ("--option", *pair)),
+]
+_NIX_BLOCKED_DIRS = (
+    "NIX_CACHE_HOME",
+    "NIX_CONFIG_HOME",
+    "NIX_DATA_HOME",
+    "NIX_STATE_HOME",
+    "HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
 _TomlTree: TypeAlias = tuple["str | _TomlTree", ...]
 
 
@@ -39,6 +66,13 @@ class Rule:
 
     def validate_write(self, *, skip_empty: bool) -> None:
         """Refuse writes with invalid recipients or unacknowledged empty entries."""
+        if self.issues == ("non_pq_recipient",):
+            raise AgesecretsError(
+                "non_pq_recipient",
+                "A target rule contains a non-post-quantum recipient.",
+                ExitCode.CHECK,
+                "Use --no-require-pq to allow classical-only rules.",
+            )
         if not self.recipients or any(
             not skip_empty or i != "empty_recipient" for i in self.issues
         ):
@@ -50,23 +84,21 @@ class Rule:
             )
 
 
-def _rule(base: Path, name: str, value: object) -> Rule:
+def _rule(base: Path, name: str, value: object, *, require_pq: bool) -> Rule:
     path = safe_path(base, name)
     if path.suffix != ".age" or name != path.relative_to(base).as_posix():
-        raise AgesecretsError(
-            "invalid_rule", "Rules must use canonical .age paths.", ExitCode.USAGE
-        )
+        raise _invalid_rule("Rules must use canonical .age paths.")
     if not isinstance(value, dict):
-        raise AgesecretsError("invalid_rule", "Malformed rule definition.", ExitCode.USAGE)
+        raise _invalid_rule("Malformed rule definition.")
     keys = value.get("publicKeys")
     armor = value.get("armor", False)
     if not isinstance(armor, bool):
-        raise AgesecretsError("invalid_rule", "Rule armor must be boolean.", ExitCode.USAGE)
-    recipients, issues = _recipients(keys)
+        raise _invalid_rule("Rule armor must be boolean.")
+    recipients, issues = _recipients(keys, require_pq=require_pq)
     return Rule(name, path, recipients, armor, issues)
 
 
-def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
+def _recipients(keys: object, *, require_pq: bool) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     # Nix supplies a JSON list; TOML streams leaves from the validated group graph.
     if not isinstance(keys, (list, Iterator)):
         return (), ("invalid_recipients",)
@@ -89,8 +121,10 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     if not recipients and not issues:
         issues.add("empty_recipient")
     kinds = {recipient.kind for recipient in recipients.values()}
-    if "mlkem768x25519" in kinds and len(kinds) > 1:
+    if mixes_pq(kinds):
         issues.add("mixed_recipients")
+    if require_pq and not kinds <= PQ_KINDS:
+        issues.add("non_pq_recipient")
     return tuple(recipients.values()), tuple(sorted(issues))
 
 
@@ -179,7 +213,7 @@ def _toml_leaves(tree: _TomlTree) -> Iterator[str]:
                 stack.append(iter(item))
 
 
-def _toml_rules(path: Path) -> dict[str, Rule]:
+def _toml_rules(path: Path, base: Path, *, require_pq: bool) -> dict[str, Rule]:
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
@@ -196,17 +230,18 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
     trees: dict[str, _TomlTree] = {}
     for group in groups:
         if group not in trees:
-            _toml_tree([group], groups, trees, path.parent, cache)
+            _toml_tree([group], groups, trees, base, cache)
 
     rules = {}
     for name, value in definitions.items():
         if not isinstance(value, dict) or value.keys() - {"recipients", "armor"}:
             raise _invalid_rule("Malformed TOML file rule.")
-        tree = _toml_tree(value.get("recipients"), groups, trees, path.parent, cache)
+        tree = _toml_tree(value.get("recipients"), groups, trees, base, cache)
         rules[name] = _rule(
-            path.parent,
+            base,
             name,
             {"publicKeys": _toml_leaves(tree), "armor": value.get("armor", False)},
+            require_pq=require_pq,
         )
     return rules
 
@@ -214,30 +249,70 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
 def nix_command() -> list[str]:
     """Select the classic evaluator, falling back only when it is absent."""
     if shutil.which("nix-instantiate"):
-        return ["nix-instantiate", "--eval", "--strict", "--json"]
+        return [
+            "nix-instantiate",
+            "--eval",
+            "--strict",
+            "--json",
+            "--readonly-mode",
+            "--option",
+            "experimental-features",
+            "",
+            *_NIX_RESTRICTIONS,
+        ]
     if shutil.which("nix"):
-        return ["nix", "--extra-experimental-features", "nix-command", "eval", "--json", "--impure"]
+        return [
+            "nix",
+            "--option",
+            "experimental-features",
+            "nix-command",
+            "eval",
+            "--json",
+            "--impure",
+            "--read-only",
+            *_NIX_RESTRICTIONS,
+        ]
     raise AgesecretsError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
+
+
+def _nix_environment() -> dict[str, str]:
+    child = {
+        name: value for name, value in os.environ.items() if not name.startswith(("NIX_", "XDG_"))
+    }
+    # An explicitly empty user-config list prevents Nix from using its usual fallbacks.
+    child.update(NIX_PATH="", NIX_USER_CONF_FILES="")
+    # Nix-specific homes take precedence over XDG homes; block both before any fetch.
+    child.update(dict.fromkeys(_NIX_BLOCKED_DIRS, os.devnull))
+    return child
 
 
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     """Load TOML or evaluate Nix once, then validate the rule map."""
     rules = config.rules
-    if rules is None or not rules.is_file():
+    target = rules
+    if rules is not None and config.rules_source is None:
+        target = resolve_discovered_rules(rules, config.root)
+    if rules is None or target is None or not target.is_file():
         raise AgesecretsError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
+    if config.rules_source is not None:
+        target = target.resolve()
     if is_toml_rules(config.selected_rules):
-        return _toml_rules(rules)
+        return _toml_rules(target, rules.parent, require_pq=config.require_pq)
     command = nix_command()
-    args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
+    search_path = ["-I", f"agesecrets-rules={rules.parent}"]
+    if target.parent != rules.parent:
+        search_path.extend(["-I", f"agesecrets-rules-target={target.parent}"])
+    args = ["--argstr", "rulesFile", str(target), "--expr", _EXPRESSION]
     if command[0] == "nix":
         # nix eval needs attribute selection to auto-call the function with --argstr.
         args[-1] = "{ rulesFile }: { result = (" + _EXPRESSION + ") { inherit rulesFile; }; }"
         args.append("result")
     result = subprocess.run(  # noqa: S603
-        [*command, *args],
+        [*command, *search_path, *args],
         cwd=rules.parent,
+        env=_nix_environment(),
         capture_output=True,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
@@ -251,9 +326,14 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
             raise ValueError
     except ValueError:
         raise AgesecretsError(
-            "rules_eval", "Failed to evaluate agenix rules.", ExitCode.USAGE
+            "rules_eval",
+            "Failed to evaluate agenix rules (Nix ran in restricted mode).",
+            ExitCode.USAGE,
         ) from None
-    return {name: _rule(rules.parent, name, value) for name, value in raw.items()}
+    return {
+        name: _rule(rules.parent, name, value, require_pq=config.require_pq)
+        for name, value in raw.items()
+    }
 
 
 def select_rules(rules: dict[str, Rule], names: list[str]) -> list[Rule]:

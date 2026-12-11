@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     from .rules import Rule
 
 
+LOCKFILE = "agesecrets.lock.json"
+
+
 @dataclass(frozen=True, slots=True)
 class LockEntry:
     """A ciphertext digest, encryption shape, and public recipient fingerprints."""
@@ -25,6 +28,11 @@ class LockEntry:
     armor: bool
     recipients: tuple[str, ...]
 
+    def matches_ciphertext(self, path: "Path") -> bool:
+        """Check that this entry describes the current on-disk bytes."""
+        with path.open("rb") as stream:
+            return self.ciphertext_sha256 == hashlib.file_digest(stream, "sha256").hexdigest()
+
 
 @dataclass(frozen=True, slots=True)
 class Manifest:
@@ -32,6 +40,7 @@ class Manifest:
 
     path: "Path"
     active: bool
+    exists: bool
     entries: dict[str, LockEntry]
 
     def _key(self, rule: "Rule") -> str:
@@ -39,7 +48,7 @@ class Manifest:
 
     def entry_for(self, rule: "Rule") -> LockEntry | None:
         """Look up the canonical repository-relative ciphertext path."""
-        return self.entries.get(self._key(rule))
+        return self.entries.get(self._key(rule)) if self.active else None
 
     def updated(self, ciphertexts: "list[tuple[Rule, bytes]]") -> bytes:
         """Serialize an update from freshly staged ciphertext, never plaintext."""
@@ -56,12 +65,6 @@ class Manifest:
 def fingerprints(rule: "Rule") -> tuple[str, ...]:
     """Calculate order-independent fingerprints of normalized public recipients."""
     return tuple(sorted(hashlib.sha256(r.text.encode()).hexdigest()[:16] for r in rule.recipients))
-
-
-def ciphertext_digest(path: "Path") -> str:
-    """Hash an on-disk ciphertext without loading it all into memory."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _entry(value: object) -> LockEntry:
@@ -83,7 +86,7 @@ def _entry(value: object) -> LockEntry:
 
 def load_manifest(config: "RepoConfig") -> Manifest:
     """Load an existing manifest or determine if writes must create one."""
-    path = safe_path(config.root, "agesecrets.lock.json")
+    path = safe_path(config.root, LOCKFILE)
     require_regular_target(path)
     exists = path.exists()
     active = exists or config.write_lock
@@ -92,7 +95,7 @@ def load_manifest(config: "RepoConfig") -> Manifest:
             "lockfile_scope", "The lockfile requires rules inside the repository.", ExitCode.USAGE
         )
     if not exists:
-        return Manifest(path, active, {})
+        return Manifest(path, active=active, exists=False, entries={})
     try:
         raw = json.loads(path.read_bytes())
         if not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1:
@@ -105,6 +108,6 @@ def load_manifest(config: "RepoConfig") -> Manifest:
         entries = {name: _entry(value) for name, value in files.items()}
     except (OSError, ValueError):
         raise AgesecretsError(
-            "invalid_lockfile", "Cannot read agesecrets.lock.json version 1.", ExitCode.USAGE
+            "invalid_lockfile", f"Cannot read {LOCKFILE} version 1.", ExitCode.USAGE
         ) from None
-    return Manifest(path, active=True, entries=entries)
+    return Manifest(path, active=True, exists=True, entries=entries)
