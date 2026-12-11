@@ -42,7 +42,7 @@ _GIT_FLAGS = {
     "--noglob-pathspecs",
     "--icase-pathspecs",
 }
-_OUTPUT_COMMANDS = {"diff", "log", "show"}
+_OUTPUT_COMMANDS = {"diff", "log", "show", "blame"}
 
 
 def require_git() -> None:

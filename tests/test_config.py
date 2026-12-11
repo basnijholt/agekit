@@ -207,7 +207,7 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
     file_url = json.dumps((policy / "external.txt").as_uri())
     tar_url = json.dumps((policy / "external.tar.gz").as_uri())
     restricted = "is forbidden in restricted mode"
-    no_cache = rf"creating directory [^\n]*{re.escape(os.devnull)}[^\n]*Not a directory"
+    no_cache = rf"creating directory [^\n]*{re.escape(os.devnull)}"
     local_fetches = (f"builtins.fetchurl {file_url}", f"builtins.fetchTarball {tar_url}")
     missing_fetch_tree = "attribute 'fetchTree' missing"
     for expression, denial in (

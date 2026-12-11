@@ -189,7 +189,7 @@ raise SystemExit(1)""",
 
 
 @pytest.mark.parametrize(
-    "command", [("diff",), ("git", "--namespace", "--", "diff"), ("git", "show")]
+    "command", [("diff",), ("git", "--namespace", "--", "diff"), ("git", "show"), ("git", "blame")]
 )
 @pytest.mark.parametrize("flag", ["--output", "--out", "--output="])
 def test_git_rejects_output_before_unlock(repo: Repo, command: tuple[str, ...], flag: str) -> None:
