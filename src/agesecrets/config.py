@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -145,7 +146,36 @@ def _user_settings() -> dict[str, object]:
     config_home = Path(os.getenv("XDG_CONFIG_HOME") or ".")
     if not config_home.is_absolute():
         config_home = Path.home() / ".config"
-    return _read_settings(config_home / "agesecrets/config.toml")
+    path = config_home / "agesecrets/config.toml"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise _unsafe_user_config() from None
+    owners = {os.geteuid(), 0}
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+        raise _unsafe_user_config()
+    try:
+        for directory in reversed(path.parents):
+            info = directory.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid not in owners
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
+            ):
+                raise _unsafe_user_config()
+    except OSError:
+        raise _unsafe_user_config() from None
+    return _read_settings(path)
+
+
+def _unsafe_user_config() -> AgesecretsError:
+    return AgesecretsError(
+        "config",
+        "User config or a parent directory has unsafe ownership or permissions.",
+        ExitCode.USAGE,
+    )
 
 
 def _rules_paths(

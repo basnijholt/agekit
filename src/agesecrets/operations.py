@@ -23,11 +23,11 @@ from .files import (
     require_regular_target,
     write_new_file,
 )
-from .gitdiff import git_uses_textconv, require_git, run_git
+from .gitdiff import parse_git, require_git, run_git
 from .header import read_header
 from .input import read_sources
 from .manifest import fingerprints, load_manifest
-from .output import CheckFinding, Result
+from .output import CheckFinding, Result, emit_warning
 from .recipients import PQ_KINDS, parse_recipient
 from .rules import evaluate_rules, select_rules
 from .session import KeySession, op_enabled
@@ -88,9 +88,9 @@ def set_secrets(config: "RepoConfig", args: "Namespace") -> Result:
 
 def _recipient_change(rule: "Rule", lock: "Manifest") -> tuple[dict[str, object], str]:
     after = len(rule.recipients)
-    entry = lock.entry_for(rule) if lock.active else None
+    entry = lock.entry_for(rule)
     change: dict[str, object] = {"file": rule.name, "after": after}
-    if entry is not None:
+    if entry is not None and entry.matches_ciphertext(rule.path):
         previous, current = Counter(entry.recipients), Counter(fingerprints(rule))
         added, removed = (current - previous).total(), (previous - current).total()
         change.update(before=len(entry.recipients), added=added, removed=removed)
@@ -124,12 +124,14 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     _preflight(targets, config)
     changes = [_recipient_change(rule, lock) for rule in targets]
     if targets and not args.dry_run:
-        with KeySession(config, rules) as session:
+        # An explicitly chosen old identity may no longer appear in the new rules.
+        # Authenticate every selected ciphertext with it before staging any writes.
+        with KeySession(config, rules, allow_retired_identity=True) as session:
             key = session.identity
             _write([(rule, age.decrypt_bytes(rule.path, key)) for rule in targets], lock)
     report = _report(targets, dry_run=args.dry_run)
     warnings = [CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing]
-    if args.stale_only and not lock.active:
+    if args.stale_only and not lock.exists:
         warnings.append(
             CheckFinding("no_lockfile", "No lockfile; --stale-only can miss recipient rotations.")
         )
@@ -170,11 +172,11 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
         ]
         editor, hardened = editor_command()
         if not hardened:
-            warnings.append(
-                CheckFinding(
-                    "editor_unhardened", "Editor may persist plaintext outside the session."
-                )
+            warning = CheckFinding(
+                "editor_unhardened", "Editor may persist plaintext outside the session."
             )
+            emit_warning(warning)
+            warnings.extend([warning] if args.json else [])
         for rule, before in originals:
             with session.temp_dir("edit-") as directory:
                 path = Path(directory) / rule.path.stem
@@ -192,7 +194,7 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
         _write(updates, lock)
         if updates and show_diff:
             paths = [os.path.relpath(rule.path, config.start) for rule, _ in updates]
-            if run_git(config.start, key, ["--", *paths], diff=True):
+            if run_git(config.start, key, parse_git(["--", *paths], diff=True)):
                 warnings.append(
                     CheckFinding("diff_failed", "Could not display the decrypted diff.")
                 )
@@ -220,7 +222,8 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
             sys.stdout.buffer.write(data)
         else:
             try:
-                write_new_file(output, data)
+                with session.temp_dir("decrypt") as directory:
+                    write_new_file(output, data, staging_dir=Path(directory))
             except FileExistsError:
                 raise unsafe_output from None
     return 0
@@ -286,13 +289,14 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
         )
     for path in paths:
         require_regular_target(path)
-    existing = args.existing.resolve() if args.existing else None
+    existing = None
+    if args.existing is not None:
+        require_private_identity(args.existing)
+        existing = args.existing.resolve()
     if existing in paths:
         raise AgesecretsError(
             "invalid_identity", "Provide a separate existing regular identity file.", ExitCode.USAGE
         )
-    if existing is not None:
-        require_private_identity(existing)
     if not args.yes and (recipient.exists() or backup.exists()):
         raise AgesecretsError(
             "already_initialized",
@@ -342,11 +346,11 @@ def _session_rules(config: "RepoConfig") -> "dict[str, Rule]":
 def git(config: "RepoConfig", args: "Namespace") -> int:
     """Run Git with one verified identity shared by all text conversions."""
     require_git()
-    diff = args.command == "diff"
-    if not git_uses_textconv(args.child, diff=diff):
-        return run_git(config.start, None, args.child)
+    command = parse_git(args.child, diff=args.command == "diff")
+    if not command.uses_textconv:
+        return run_git(config.start, None, command)
     with KeySession(config, _session_rules(config)) as session:
-        return run_git(config.start, session.identity, args.child, diff=diff)
+        return run_git(config.start, session.identity, command)
 
 
 def execute(config: "RepoConfig", args: "Namespace") -> int:

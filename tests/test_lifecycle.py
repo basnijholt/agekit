@@ -308,8 +308,10 @@ assert all(os.isatty(fd) for fd in range(3))""",
     assert (result.code, result.prompts) == (0, 0), result.output
     assert result.output.count(b"fixture canary") == 2
     assert b"fixture canary" not in stdout.read_bytes()
-    assert not stderr.read_bytes()
-    assert json.loads(stdout.read_bytes())["ok"] is True
+    assert stderr.read_bytes() == b"warning: Editor may persist plaintext outside the session.\n"
+    body = json.loads(stdout.read_bytes())
+    assert body["ok"] is True
+    assert [w["code"] for w in body["warnings"]] == ["editor_unhardened"]
 
 
 def test_exec_pipeline_leaves_terminal_with_shell_job(repo: Repo) -> None:

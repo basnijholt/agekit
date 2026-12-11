@@ -1,12 +1,18 @@
+import errno
 import os
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
+from agesecrets import gitdiff
+from agesecrets.cli import main
+from agesecrets.errors import AgesecretsError
 from tests.support import LAUNCHER, Repo, envelope, terminal
 
 
@@ -95,17 +101,42 @@ def test_git_diff_with_global_option_suppresses_configured_color(
     assert b"+working cleartext" in output
 
 
-def test_textconv_imports_installed_package_not_checkout(revision_history: Repo) -> None:
+@pytest.mark.parametrize("pythonpath", ["", "."])
+def test_textconv_imports_installed_package_not_checkout(
+    revision_history: Repo, pythonpath: str
+) -> None:
     repo = revision_history
     package = repo.root / "agesecrets"
     package.mkdir()
     sentinel = repo.sandbox / "checkout-code-ran"
-    for module in ("__init__.py", "__main__.py"):
-        (package / module).write_text(
+    for module in (
+        package / "__init__.py",
+        package / "__main__.py",
+        repo.root / "sitecustomize.py",
+    ):
+        module.write_text(
             f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\nraise SystemExit(1)\n"
         )
+    # Isolate the outer CLI separately so only Git's child tests inherited PYTHONPATH.
+    root = repo.sandbox / "package root: with 'quotes'"
+    shutil.copytree(Path(gitdiff.__file__).resolve().parent, root / "agesecrets")
+    cli = (
+        f"import sys; sys.path.insert(0, {str(root)!r}); "
+        "from agesecrets.cli import main; raise SystemExit(main())"
+    )
+    repo.paths["PYTHONPATH"] = pythonpath
     for command in [("diff",), ("git", "diff")]:
-        result = repo.cli("--identity", str(repo.key), *command)
+        result = repo.run(
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            cli,
+            "--identity",
+            str(repo.key),
+            *command,
+            check=False,
+        )
         assert result.returncode == 0, result.stderr
         assert b"+working cleartext" in result.stdout
         assert not sentinel.exists()
@@ -121,6 +152,14 @@ def test_verbose_git_commit_does_not_unlock_or_display_plaintext(repo: Repo) -> 
     (repo.root / "note.txt").write_text("normal text diff\n")
     repo.run("git", "add", ".")
     calls = repo.fake_op()
+    driver_ran = repo.sandbox / "configured-driver-ran"
+    driver = repo.script(
+        "configured-driver",
+        f"""from pathlib import Path
+Path({str(driver_ran)!r}).touch()
+print('preconfigured driver fixture plaintext')""",
+    )
+    repo.run("git", "config", "diff.age.textconv", str(driver))
     repo.paths["AGESECRETS_TEXTCONV_KEY"] = str(repo.key)
     recorded = repo.sandbox / "commit-message"
     repo.paths["GIT_EDITOR"] = str(
@@ -134,6 +173,7 @@ raise SystemExit(1)""",
         )
     )
     assert repo.cli("git", "commit", "-v").returncode != 0
+    assert not driver_ran.exists()
     assert not calls.exists()
     assert not list(repo.runtime.iterdir())
     message = recorded.read_bytes()
@@ -143,6 +183,43 @@ raise SystemExit(1)""",
     opts = ("--identity", str(repo.key), "git")
     assert b"+updated fixture plaintext" in repo.cli(*opts, "-C", ".", "diff", "--cached").stdout
     assert b"+original fixture plaintext" in repo.cli(*opts, "--paginate", "show", "HEAD").stdout
+
+
+@pytest.mark.parametrize(
+    "command", [("diff",), ("git", "--namespace", "--", "diff"), ("git", "show")]
+)
+@pytest.mark.parametrize("flag", ["--output", "--out", "--output="])
+def test_git_rejects_output_before_unlock(repo: Repo, command: tuple[str, ...], flag: str) -> None:
+    repo.rules({"a.age": [repo.public]})
+    calls = repo.fake_op()
+    output = repo.sandbox / "plaintext"
+    args = (f"{flag}{output}",) if flag.endswith("=") else (flag, str(output))
+    result = repo.cli(*command, *args)
+    assert result.returncode == 2, result.stderr
+    assert b"cannot use --output" in result.stderr
+    assert not output.exists()
+    assert not calls.exists()
+    assert not list(repo.runtime.iterdir())
+
+
+def test_git_global_operands_are_not_option_boundaries(revision_history: Repo) -> None:
+    repo = revision_history
+    opts = ("--identity", str(repo.key), "git", "--namespace", "--")
+    path = repo.root / "--output=fixture"
+    path.write_text("normal file named like an option\n")
+    repo.run("git", "add", "--", path.name)
+    result = repo.cli(*opts, "diff", "--cached", "--", path.name)
+    assert result.returncode == 0, result.stderr
+    assert b"+normal file named like an option" in result.stdout
+    assert repo.cli(*opts, "-c", "diff.age.textconv=ignored", "diff").returncode == 2
+    result = repo.cli(*opts, "diff", "--", "secrets/a.age")
+    assert result.returncode == 0, result.stderr
+    assert b"+working cleartext" in result.stdout
+
+
+def test_git_does_not_treat_a_potential_diff_operand_as_a_separator() -> None:
+    with pytest.raises(AgesecretsError, match="cannot use --output"):
+        gitdiff.parse_git(["--no-index", "--line-prefix", "--", "--output=fixture"], diff=True)
 
 
 def test_interactive_edit_shows_diff_with_same_unlock(revision_history: Repo) -> None:
@@ -317,13 +394,68 @@ def test_decrypt_file_output_is_no_clobber_and_not_a_managed_path(repo: Repo) ->
     assert not calls.exists()
 
 
+@pytest.mark.parametrize("cross_device", [False, True], ids=["atomic-link", "cross-device"])
+def test_decrypt_publishes_from_session_without_clobber(
+    nix_free_repo: Repo, monkeypatch: pytest.MonkeyPatch, *, cross_device: bool
+) -> None:
+    repo = nix_free_repo
+    payload = b"synthetic standalone plaintext"
+    (repo.root / "secrets.toml").write_text(
+        f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
+    repo.encrypt("a.age", payload)
+    for name, value in repo.paths.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(repo.sandbox / "unused-config"))
+    real_link = os.link
+    stages: list[Path] = []
+    output = repo.sandbox / "output/plaintext"
+
+    def link(stage: Path, dest: Path) -> None:
+        stages.append(stage)
+        assert dest == output
+        assert stage.is_relative_to(repo.runtime)
+        assert stage.parent.name.startswith("decrypt")
+        assert stage.parent.parent.name.startswith(f"agesecrets-session-{os.getpid()}-")
+        assert stage.read_bytes() == payload
+        assert stat.S_IMODE(stage.stat().st_mode) == 0o600
+        assert not list(dest.parent.iterdir())
+        if len(stages) == 2:
+            # Another writer wins after the CLI's early no-clobber check.
+            dest.write_bytes(b"keep the other writer's file")
+        if cross_device:
+            raise OSError(errno.EXDEV, "fixture: separate filesystems")
+        real_link(stage, dest)
+
+    monkeypatch.setattr(os, "link", link)
+    args = [
+        "--repo",
+        str(repo.root),
+        "--identity",
+        str(repo.key),
+        "decrypt",
+        "a",
+        "-o",
+        str(output),
+    ]
+    assert main(args) == 0
+    assert output.read_bytes() == payload
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    output.unlink()
+    assert main(args) == 2
+    assert output.read_bytes() == b"keep the other writer's file"
+    assert len(stages) == 2
+    assert not list(repo.runtime.iterdir())
+    assert list(output.parent.iterdir()) == [output]
+
+
 def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -> None:
     repo.backup()
     repo.fake_op()
     stale = repo.runtime / "agesecrets-session-2147483647-stale"
     stale.mkdir(mode=0o700)
     (stale / "key").touch(mode=0o600)
-    for operation in ("edit", "init"):
+    for operation in ("edit", "init", "decrypt"):
         residue = stale / f"{operation}-leftover"
         residue.mkdir(mode=0o700)
         (residue / "plaintext").touch(mode=0o600)

@@ -9,6 +9,9 @@ from agesecrets.header import read_header
 from agesecrets.recipients import parse_recipient
 from tests.support import Repo, envelope
 
+_CLASSIC_TAG = "age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e"
+_PQ_TAG = (Path(__file__).parent / "data/tagged-pq.txt").read_text().strip()
+
 
 def _states(repo: Repo, *options: str, strict: bool = False, code: int = 0) -> dict[str, str]:
     result = repo.cli("status", "--json", *options, *(["--strict"] if strict else []))
@@ -93,10 +96,9 @@ def test_classical_ciphertext_requires_explicit_opt_out(repo: Repo) -> None:
 
 def test_tagged_pq_recipient_works_with_regular_pq(repo: Repo) -> None:
     # Public recipient examples from https://c2sp.org/age#p-256-tag
-    tagged = (Path(__file__).parent / "data/tagged-pq.txt").read_text().strip()
-    classic_tag = "age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e"
-    assert parse_recipient(tagged).kind == "mlkem768p256tag"
-    assert parse_recipient(classic_tag).kind == "p256tag"
+    tagged = _PQ_TAG
+    assert parse_recipient(tagged).kind == "age1tagpq"
+    assert parse_recipient(_CLASSIC_TAG).kind == "age1tag"
     with pytest.raises(ValueError, match="Invalid age recipient"):
         parse_recipient("age1tagpq1n8306u")  # Valid Bech32 checksum, zero decoded bytes.
     repo.rules({"a.age": [repo.public, tagged]})
@@ -111,13 +113,14 @@ def test_tagged_pq_recipient_works_with_regular_pq(repo: Repo) -> None:
     assert _states(repo, strict=True) == {"a.age": "shape_ok"}
     path = repo.root / "a.age"
     inspected = json.loads(repo.run("age-inspect", "--json", str(path)).stdout)
-    assert (
-        Counter(read_header(path).stanza_types)
-        == Counter(inspected["stanza_types"])
-        == {"mlkem768x25519": 1, "mlkem768p256tag": 1}
+    stanzas = Counter(read_header(path).stanza_types)
+    assert stanzas == Counter(inspected["stanza_types"])
+    assert stanzas in (
+        {"mlkem768x25519": 1, "mlkem768p256tag": 1},
+        {"mlkem768x25519": 1, "mlkem768p256tagv2": 1},
     )
     _, classic = repo.generate("classic", pq=False)
-    for other in (classic, classic_tag):
+    for other in (classic, _CLASSIC_TAG):
         repo.rules({"a.age": [tagged, other]})
         for flags, codes in (
             ((), {"mixed_recipients", "non_pq_recipient"}),
@@ -129,6 +132,48 @@ def test_tagged_pq_recipient_works_with_regular_pq(repo: Repo) -> None:
                 {"name": "a.age", "status": "stale", "reason": "shape_mismatch"}
             ]
             assert {w["code"] for w in json.loads(status.stdout)["warnings"]} == codes
+
+
+@pytest.mark.parametrize("suffix", ["", "v2"], ids=["v1", "v2"])
+@pytest.mark.parametrize("pq", [False, True], ids=["classical", "pq"])
+def test_tagged_header_generations(repo: Repo, suffix: str, *, pq: bool) -> None:
+    recipient, kind = (_PQ_TAG, "mlkem768p256tag") if pq else (_CLASSIC_TAG, "p256tag")
+    repo.rules({"a.age": [recipient]})
+    path = repo.encrypt("a.age", b"fixture", recipient)
+    (written,) = read_header(path).stanza_types
+    assert written in {kind, f"{kind}v2"}
+    # Exercise both spellings even when the installed age writes only one. This
+    # fixture is for header inspection, not authenticated decryption.
+    stanza = f"{kind}{suffix}"
+    path.write_bytes(
+        path.read_bytes().replace(f"-> {written} ".encode(), f"-> {stanza} ".encode(), 1)
+    )
+    assert read_header(path).stanza_types == (stanza,)
+    if pq:
+        assert _states(repo, strict=True) == {"a.age": "shape_ok"}
+    else:
+        data = envelope(repo.cli("status", "--strict", "--json"), "status", 3)
+        assert data["files"] == [{"name": "a.age", "status": "stale", "reason": "non_pq_stanza"}]
+        assert _states(repo, "--no-require-pq", strict=True) == {"a.age": "shape_ok"}
+
+
+def test_doctor_rejects_classical_ciphertext_until_rekey_migrates_it(repo: Repo) -> None:
+    classical_key, classical_public = repo.generate("classical", pq=False)
+    path = repo.encrypt("a.age", b"migration fixture", classical_public)
+    repo.rules({"a.age": [repo.public]})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    assert read_header(path).stanza_types == ("X25519",)
+    report = repo.cli("doctor", "--json")
+    envelope(report, "doctor", 3)
+    assert [(w["code"], w["file"]) for w in json.loads(report.stdout)["warnings"] if w["file"]] == [
+        ("non_pq_stanza", "a.age")
+    ]
+    envelope(repo.cli("doctor", "--json", "--no-require-pq"), "doctor", 0)
+    envelope(repo.cli("rekey", "--identity", str(classical_key), "--json"), "rekey", 0)
+    assert read_header(path).stanza_types == ("mlkem768x25519",)
+    envelope(repo.cli("doctor", "--json"), "doctor", 0)
+    assert repo.run("age", "-d", "-i", str(repo.key), "a.age").stdout == b"migration fixture"
 
 
 def test_status_shape_mismatches_orphans_and_grease(repo: Repo) -> None:
@@ -225,13 +270,49 @@ def test_lock_distinguishes_same_name_in_root_and_nested_rules(repo: Repo) -> No
     }
 
 
+@pytest.mark.parametrize("rotate", [False, True], ids=["same-recipients", "rotated"])
+def test_rekey_does_not_report_recipient_deltas_from_mismatched_lock(
+    repo: Repo, *, rotate: bool
+) -> None:
+    repo.rules({"a.age": [repo.public]})
+    envelope(repo.cli("set", "a", "--stdin", "--write-lock", "--json", data=b"first"), "set", 0)
+    repo.encrypt("a.age", b"not the tracked ciphertext")
+    if rotate:
+        _, other = repo.generate("replacement")
+        repo.rules({"a.age": [other]})
+    assert _states(repo) == {"a.age": "unverified"}
+    opts = ("rekey", "a", "--dry-run")
+    assert repo.cli(*opts).stdout == b"Would write a.age (recipients: 1 -> 1, untracked)\n"
+    assert envelope(repo.cli(*opts, "--json"), "rekey", 0)["changes"] == [
+        {"file": "a.age", "before": 1, "after": 1, "added": None, "removed": None}
+    ]
+
+
+def test_stale_rekey_warns_before_creating_first_lockfile(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]}, armor=True)
+    repo.encrypt("a.age", b"needs armor")
+    assert not (repo.root / "agesecrets.lock.json").exists()
+    opts = ("rekey", "--stale-only", "--write-lock", "--identity", str(repo.key), "--json")
+    result = repo.cli(*opts)
+    data = envelope(result, "rekey", 0)
+    assert data["files"] == ["a.age"]
+    assert [w["code"] for w in json.loads(result.stdout)["warnings"]] == ["no_lockfile"]
+    assert (repo.root / "agesecrets.lock.json").is_file()
+    assert _states(repo) == {"a.age": "ok"}
+    result = repo.cli(*opts)
+    envelope(result, "rekey", 0)
+    assert json.loads(result.stdout)["warnings"] == []
+
+
 def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) -> None:
-    rules_path = repo.sandbox / "external.nix"
+    external = repo.sandbox / "external"
+    external.mkdir()
+    rules_path = external / "secrets.nix"
     repo.rules({"token.age": [repo.public]}, path=rules_path)
     options = ("--rules", str(rules_path))
     envelope(repo.cli("set", "token", "--stdin", "--json", *options, data=b"fixture"), "set", 0)
     assert _states(repo, *options) == {"token.age": "shape_ok"}
-    path = repo.sandbox / "token.age"
+    path = external / "token.age"
     before = path.read_bytes()
     result = repo.cli("set", "token", "--stdin", "--write-lock", "--json", *options, data=b"new")
     envelope(result, "set", 2)
@@ -322,14 +403,20 @@ def test_doctor_checks_effective_diff_attributes_for_each_rule(repo: Repo) -> No
 
 
 def test_doctor_warns_when_lockfile_is_absent(repo: Repo) -> None:
-    repo.rules({"a.age": [repo.public]})
+    nested = repo.root / "secrets"
+    nested.mkdir()
+    rules = nested / "secrets.nix"
+    repo.rules({"a.age": [repo.public]}, path=rules)
     (repo.root / ".gitattributes").write_text("*.age diff=age\n")
     repo.run("git", "config", "diff.age.cachetextconv", "false")
-    before = repo.cli("doctor", "--json")
+    before = repo.cli("doctor", "--json", cwd=nested)
     envelope(before, "doctor", 0)
     assert "no_lockfile" in {w["code"] for w in json.loads(before.stdout)["warnings"]}
-    envelope(repo.cli("set", "a", "--write-lock", "--json", "--stdin", data=b"fixture"), "set", 0)
-    after = repo.cli("doctor", "--json")
+    wrote = repo.cli("set", "a", "--write-lock", "--json", "--stdin", data=b"fixture", cwd=nested)
+    envelope(wrote, "set", 0)
+    assert (repo.root / "agesecrets.lock.json").is_file()
+    assert not (nested / "agesecrets.lock.json").exists()
+    after = repo.cli("doctor", "--json", cwd=nested)
     envelope(after, "doctor", 0)
     assert "no_lockfile" not in {w["code"] for w in json.loads(after.stdout)["warnings"]}
 

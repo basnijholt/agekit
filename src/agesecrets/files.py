@@ -1,9 +1,10 @@
 """Private file creation and staged atomic replacement."""
 
+import errno
 import os
 import stat
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,16 @@ from .errors import AgesecretsError, ExitCode
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Mapping
     from typing import BinaryIO
+
+_UNSUPPORTED_DIR_SYNC = {
+    errno.EINVAL,
+    errno.EBADF,
+    errno.EPERM,
+    errno.EACCES,
+    errno.EROFS,
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
+}
 
 
 @contextmanager
@@ -44,12 +55,12 @@ def require_regular_target(path: Path) -> None:
 def require_private_identity(path: Path) -> None:
     """Reject plaintext identities that are not owner-only regular files."""
     try:
-        info = path.stat()
+        info = path.lstat()
     except OSError:
         raise AgesecretsError(
             "missing_identity", "Identity file does not exist.", ExitCode.AUTH
         ) from None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise AgesecretsError(
             "identity_permissions",
             "Plaintext identity must be an owner-only regular file.",
@@ -68,14 +79,40 @@ def check_target_conflicts(paths: "Iterable[Path]") -> None:
         )
 
 
-def write_new_file(path: Path, data: bytes) -> None:
-    """Publish a complete private file, failing if the destination already exists."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".agesecrets-") as stream:
+def _write_private(path: Path, data: bytes) -> None:
+    with private_file(path) as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-        os.link(stream.name, path)
+
+
+def write_new_file(path: Path, data: bytes, *, staging_dir: Path) -> None:
+    """Publish a private file without clobbering; stage only in the session."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stage = staging_dir / "plaintext"
+    _write_private(stage, data)
+    try:
+        try:
+            os.link(stage, path)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # No atomic publication across filesystems: create the final path exclusively.
+            _write_private(path, data)
+    finally:
+        stage.unlink()
+
+
+def _sync_directory(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        if exc.errno not in _UNSUPPORTED_DIR_SYNC:
+            raise
 
 
 def replace_files(files: "Mapping[Path, bytes]") -> None:
@@ -101,12 +138,7 @@ def replace_files(files: "Mapping[Path, bytes]") -> None:
         for path, temp in staged.items():
             temp.replace(path)
         for directory in {path.parent for path in staged}:
-            with suppress(OSError):
-                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+            _sync_directory(directory)
     finally:
         for temp in staged.values():
             temp.unlink(missing_ok=True)

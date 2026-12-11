@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -123,6 +124,17 @@ def test_init_rejects_nonprivate_import(repo: Repo) -> None:
     assert json.loads(result.stdout)["error"]["code"] == "identity_permissions"
 
 
+def test_init_rejects_symlink_to_private_import(repo: Repo) -> None:
+    alias = repo.sandbox / "link.key"
+    alias.symlink_to(repo.key)
+    before = repo.key.read_bytes()
+    result = repo.cli("init", str(alias), "--dry-run", "--json")
+    envelope(result, "init", 4)
+    assert json.loads(result.stdout)["error"]["code"] == "identity_permissions"
+    assert alias.is_symlink()
+    assert repo.key.read_bytes() == before
+
+
 def test_public_replacements_respect_umask_and_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -137,15 +149,36 @@ def test_public_replacements_respect_umask_and_sync(
 
     monkeypatch.setattr(os, "fsync", fsync)
     a, b, private = (tmp_path / name for name in ("a", "b", "private"))
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
     previous = os.umask(0o022)
     try:
         replace_files({a: b"a", b: b"bb"})
-        write_new_file(private, b"private")
+        write_new_file(private, b"private", staging_dir=staging)
         assert os.umask(0o022) == 0o022
     finally:
         os.umask(previous)
     assert [stat.S_IMODE(path.stat().st_mode) for path in (a, b, private)] == [0o644, 0o644, 0o600]
     assert synced == [("file", 1), ("file", 2), ("dir", tmp_path.stat().st_ino), ("file", 7)]
+
+
+@pytest.mark.parametrize("number", [errno.EINVAL, errno.ENOTSUP, errno.EIO])
+def test_directory_fsync_only_ignores_unsupported_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int
+) -> None:
+    def fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(number, "fixture: failed directory fsync")
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    target = tmp_path / "ciphertext.age"
+    if number == errno.EIO:
+        with pytest.raises(OSError, match="failed directory fsync") as exc:
+            replace_files({target: b"encrypted fixture"})
+        assert exc.value.errno == number
+    else:
+        replace_files({target: b"encrypted fixture"})
+    assert list(tmp_path.iterdir()) == [target]
 
 
 def test_set_all_input_modes_never_unlock_or_echo_plaintext(repo: Repo) -> None:
@@ -310,12 +343,18 @@ assert p.parent.name.startswith('edit-')
 session = p.parent.parent
 assert session.name.startswith(f'agesecrets-session-{os.getppid()}-')
 assert session.parent == Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+print('fixture editor started', flush=True)
 p.write_bytes(b'edited fixture')""",
         )
     )
     result = repo.tty("edit", *names, "--identity", str(repo.key), "--json")
     assert (result.code, result.prompts) == (0, 0), result.output
-    assert [w["code"] for w in json.loads(result.output)["warnings"]] == (
+    warning = b"Editor may persist plaintext outside the session."
+    if editor == "custom-editor":
+        assert result.output.index(warning) < result.output.index(b"fixture editor started")
+    else:
+        assert warning not in result.output
+    assert [w["code"] for w in json.loads(result.output.splitlines()[-1])["warnings"]] == (
         ["editor_unhardened"] if editor == "custom-editor" else []
     )
     assert [_decrypt(repo, name) for name in names] == [b"edited fixture"] * len(names)
@@ -343,7 +382,7 @@ if p.name == 'c':
     )
     result = repo.tty("edit", "a", "b", "c", "--identity", str(repo.key), "--json")
     assert (result.code, result.prompts) == (0, 0), result.output
-    assert [w["code"] for w in json.loads(result.output)["warnings"]] == [
+    assert [w["code"] for w in json.loads(result.output.splitlines()[-1])["warnings"]] == [
         "editor_unhardened",
         "editor_aborted",
         "editor_aborted",

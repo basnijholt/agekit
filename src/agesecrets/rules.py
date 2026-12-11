@@ -259,6 +259,29 @@ def nix_command() -> list[str]:
     raise AgesecretsError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
 
 
+def _check_nix_tree(base: Path) -> None:
+    # Nix checks the lexical path of a file: URI, then a fetcher can open it
+    # without the restricted evaluator's symlink checks. Don't allow any links
+    # under the directory passed to -I, even links to other in-tree paths.
+    pending = [base]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        raise AgesecretsError(
+                            "rules_eval",
+                            "Nix rules directory cannot contain symlinks.",
+                            ExitCode.USAGE,
+                        )
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+    except OSError:
+        raise AgesecretsError(
+            "rules_eval", "Could not verify the Nix rules directory.", ExitCode.USAGE
+        ) from None
+
+
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     """Load TOML or evaluate Nix once, then validate the rule map."""
     rules = config.rules
@@ -269,6 +292,7 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     if is_toml_rules(config.selected_rules):
         return _toml_rules(rules, require_pq=config.require_pq)
     command = nix_command()
+    _check_nix_tree(rules.parent)
     args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
     if command[0] == "nix":
         # nix eval needs attribute selection to auto-call the function with --argstr.

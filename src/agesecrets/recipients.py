@@ -12,10 +12,10 @@ _SSH_TYPES = {"ssh-ed25519", "ssh-rsa"}
 _NATIVE = {
     "age": (32, "X25519"),
     "age1pq": (1216, "mlkem768x25519"),
-    "age1tagpq": (1249, "mlkem768p256tag"),
-    "age1tag": (33, "p256tag"),
+    "age1tagpq": (1249, "age1tagpq"),
+    "age1tag": (33, "age1tag"),
 }
-PQ_KINDS = frozenset({"mlkem768x25519", "mlkem768p256tag"})
+PQ_KINDS = frozenset({"mlkem768x25519", "age1tagpq"})
 
 
 @dataclass(frozen=True, slots=True)

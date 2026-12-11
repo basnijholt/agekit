@@ -96,10 +96,13 @@ def _from_op(document: str, timeout: float) -> bytes | None:
 class KeySession:
     """Resolve and verify an identity only on first use within a context."""
 
-    def __init__(self, config: RepoConfig, rules: dict[str, Rule]) -> None:
+    def __init__(
+        self, config: RepoConfig, rules: dict[str, Rule], *, allow_retired_identity: bool = False
+    ) -> None:
         """Store verification inputs without unlocking or writing a key."""
         self._config = config
         self._rules = rules
+        self._allow_retired_identity = allow_retired_identity
         self._key: Path | None = None
         self._temp: tempfile.TemporaryDirectory[str] | None = None
         self._root = _runtime_root()
@@ -210,6 +213,7 @@ class KeySession:
             raise RuntimeError("KeySession must be entered before unlocking.")
         if self._key is None:
             path = self._resolve()
-            self._verify(path)
+            if not (self._allow_retired_identity and self._config.identity is not None):
+                self._verify(path)
             self._key = path
         return self._key
