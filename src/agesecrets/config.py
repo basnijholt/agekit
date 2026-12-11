@@ -297,7 +297,10 @@ def load_config(args: "Namespace") -> RepoConfig:
     name, recipient, locked = _personal(root, _text(option("name")))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise AgesecretsError("config", "Invalid personal key name.", ExitCode.USAGE)
-    explicit_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
+    cli_identity = getattr(args, "identity", None)
+    explicit_identity = (
+        cli_identity if cli_identity is not None else (os.getenv("AGESECRETS_IDENTITY") or None)
+    )
     rules, rules_source = _rules_paths(
         start,
         root,

@@ -338,7 +338,7 @@ def test_stale_rekey_names_skipped_unverified_files(repo: Repo, *, tracked_b: bo
     assert _states(repo) == {"a.age": "ok", "b.age": "ok"}
 
 
-@pytest.mark.parametrize("source", ["inherited", "user-config"])
+@pytest.mark.parametrize("source", ["inherited", "user-config", "empty-cli"])
 def test_rekey_requires_explicit_identity_to_retire_old_key(repo: Repo, source: str) -> None:
     repo.rules({"a.age": [repo.public]})
     plaintext = b"rotation fixture"
@@ -349,14 +349,22 @@ def test_rekey_requires_explicit_identity_to_retire_old_key(repo: Repo, source: 
     before = ciphertext.read_bytes(), lockfile.read_bytes()
     new_key, new_public = repo.generate("replacement")
     repo.rules({"a.age": [new_public]})
-    if source == "inherited":
-        repo.paths["AGESECRETS_IDENTITY"] = str(repo.key)
-    else:
+    if source == "user-config":
+        repo.paths["AGESECRETS_IDENTITY"] = ""
         repo.user_config(f"identity = {json.dumps(str(repo.key))}\n")
+    else:
+        repo.paths["AGESECRETS_IDENTITY"] = str(repo.key)
 
-    rejected = repo.cli("rekey", "--json")
-    envelope(rejected, "rekey", 4)
-    assert json.loads(rejected.stdout)["error"]["code"] == "identity_mismatch"
+    if source == "empty-cli":
+        rejected = repo.cli("rekey", "--identity", "", "--json")
+        envelope(rejected, "rekey", 2)
+        error = json.loads(rejected.stdout)["error"]
+        assert error["code"] == "config"
+        assert error["message"] == "Expected a nonempty text setting."
+    else:
+        rejected = repo.cli("rekey", "--json")
+        envelope(rejected, "rekey", 4)
+        assert json.loads(rejected.stdout)["error"]["code"] == "identity_mismatch"
     assert (ciphertext.read_bytes(), lockfile.read_bytes()) == before
 
     envelope(repo.cli("rekey", "--identity", str(repo.key), "--json"), "rekey", 0)
