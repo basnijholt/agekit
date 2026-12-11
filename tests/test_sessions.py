@@ -1,4 +1,3 @@
-import errno
 import os
 import shutil
 import signal
@@ -458,9 +457,8 @@ def test_decrypt_file_output_is_no_clobber_and_not_a_managed_path(repo: Repo) ->
     assert not calls.exists()
 
 
-@pytest.mark.parametrize("cross_device", [False, True], ids=["atomic-link", "cross-device"])
-def test_decrypt_publishes_from_session_without_clobber(
-    nix_free_repo: Repo, monkeypatch: pytest.MonkeyPatch, *, cross_device: bool
+def test_decrypt_publishes_complete_file_without_clobber(
+    nix_free_repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = nix_free_repo
     payload = b"synthetic standalone plaintext"
@@ -475,20 +473,18 @@ def test_decrypt_publishes_from_session_without_clobber(
     stages: list[Path] = []
     output = repo.sandbox / "output/plaintext"
 
-    def link(stage: Path, dest: Path) -> None:
+    def link(source: str, dest: Path) -> None:
+        stage = Path(source)
         stages.append(stage)
         assert dest == output
-        assert stage.is_relative_to(repo.runtime)
-        assert stage.parent.name.startswith("decrypt")
-        assert stage.parent.parent.name.startswith(f"agesecrets-session-{os.getpid()}-")
+        assert stage.parent == output.parent
+        assert stage.name.startswith(".agesecrets-")
         assert stage.read_bytes() == payload
         assert stat.S_IMODE(stage.stat().st_mode) == 0o600
-        assert not list(dest.parent.iterdir())
+        assert list(dest.parent.iterdir()) == [stage]
         if len(stages) == 2:
             # Another writer wins after the CLI's early no-clobber check.
             dest.write_bytes(b"keep the other writer's file")
-        if cross_device:
-            raise OSError(errno.EXDEV, "fixture: separate filesystems")
         real_link(stage, dest)
 
     monkeypatch.setattr(os, "link", link)
@@ -505,6 +501,7 @@ def test_decrypt_publishes_from_session_without_clobber(
     assert main(args) == 0
     assert output.read_bytes() == payload
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert list(output.parent.iterdir()) == [output]
     output.unlink()
     assert main(args) == 2
     assert output.read_bytes() == b"keep the other writer's file"
@@ -519,7 +516,7 @@ def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -
     stale = repo.runtime / "agesecrets-session-2147483647-stale"
     stale.mkdir(mode=0o700)
     (stale / "key").touch(mode=0o600)
-    for operation in ("edit", "init", "decrypt"):
+    for operation in ("edit", "init"):
         residue = stale / f"{operation}-leftover"
         residue.mkdir(mode=0o700)
         (residue / "plaintext").touch(mode=0o600)

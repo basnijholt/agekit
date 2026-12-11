@@ -149,7 +149,9 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     if targets and not args.dry_run:
         # An explicitly chosen old identity may no longer appear in the new rules.
         # Authenticate every selected ciphertext with it before staging any writes.
-        with KeySession(config, rules, allow_retired_identity=True) as session:
+        with KeySession(
+            config, rules, allow_retired_identity=getattr(args, "identity", None) is not None
+        ) as session:
             key = session.identity
             _write([(rule, age.decrypt_bytes(rule.path, key)) for rule in targets], lock)
     report = _report(targets, dry_run=args.dry_run)
@@ -254,8 +256,7 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
             sys.stdout.buffer.write(data)
         else:
             try:
-                with session.temp_dir("decrypt") as directory:
-                    write_new_file(output, data, staging_dir=Path(directory))
+                write_new_file(output, data)
             except FileExistsError:
                 raise unsafe_output from None
     return 0

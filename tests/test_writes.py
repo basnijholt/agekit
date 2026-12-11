@@ -193,48 +193,37 @@ def test_public_replacements_respect_umask_and_sync(
 
     monkeypatch.setattr(os, "fsync", fsync)
     a, b, private = (tmp_path / name for name in ("a", "b", "private"))
-    staging = tmp_path / "staging"
-    staging.mkdir(mode=0o700)
     previous = os.umask(0o022)
     try:
         replace_files({a: b"a", b: b"bb"})
-        write_new_file(private, b"private", staging_dir=staging)
+        write_new_file(private, b"private")
         assert os.umask(0o022) == 0o022
     finally:
         os.umask(previous)
     assert [stat.S_IMODE(path.stat().st_mode) for path in (a, b, private)] == [0o644, 0o644, 0o600]
-    assert synced == [("file", 1), ("file", 2), ("dir", tmp_path.stat().st_ino), ("file", 7)]
+    directory_sync = ("dir", tmp_path.stat().st_ino)
+    assert synced == [("file", 1), ("file", 2), directory_sync, ("file", 7), directory_sync]
 
 
-def test_cross_device_output_cleans_up_after_fsync_failure(
+def test_private_output_cleans_up_after_staging_fsync_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    staging = tmp_path / "staging"
-    staging.mkdir(mode=0o700)
     dest = tmp_path / "out" / "plaintext"
     actual_fsync = os.fsync
 
-    def cross_device(_stage: Path, _dest: Path) -> None:
-        raise OSError(errno.EXDEV, "fixture: separate filesystems")
+    def fail_before_publish(fd: int) -> None:
+        assert os.fstat(fd).st_size == len(_CANARY)
+        assert not dest.exists()
+        raise OSError(errno.EIO, "fixture: staging fsync failed")
 
-    def fail_after_create(fd: int) -> None:
-        if dest.exists():
-            assert dest.read_bytes() == _CANARY
-            raise OSError(errno.EIO, "fixture: destination fsync failed")
-        actual_fsync(fd)
-
-    monkeypatch.setattr(os, "link", cross_device)
-    monkeypatch.setattr(os, "fsync", fail_after_create)
-    with pytest.raises(OSError, match="destination fsync failed") as exc:
-        write_new_file(dest, _CANARY, staging_dir=staging)
-    assert exc.value.errno == errno.EIO
-    assert not dest.exists()
-    assert not list(staging.iterdir())
+    monkeypatch.setattr(os, "fsync", fail_before_publish)
+    with pytest.raises(OSError, match="staging fsync failed"):
+        write_new_file(dest, _CANARY)
     assert not list(dest.parent.iterdir())
     monkeypatch.setattr(os, "fsync", actual_fsync)
-    write_new_file(dest, _CANARY, staging_dir=staging)
+    write_new_file(dest, _CANARY)
     assert dest.read_bytes() == _CANARY
-    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert list(dest.parent.iterdir()) == [dest]
 
 
 @pytest.mark.parametrize("number", [errno.EINVAL, errno.ENOTSUP, errno.EIO])

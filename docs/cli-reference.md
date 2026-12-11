@@ -71,8 +71,8 @@ positional arguments:
                         unlocking.
     check (verify)      Inspect and authenticate every existing rule file after one
                         unlock.
-    doctor              Check tools, Git settings, rules, recipients and backup
-                        headers.
+    doctor              Check tools, Git settings, rules, recipients, ciphertext
+                        headers, and backup headers.
     diff                Show decrypted Git diffs with no persistent textconv cache.
     git                 Run Git; enable decrypted text conversion only for diff, log,
                         show, blame, and grep.

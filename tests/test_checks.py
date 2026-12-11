@@ -338,6 +338,33 @@ def test_stale_rekey_names_skipped_unverified_files(repo: Repo, *, tracked_b: bo
     assert _states(repo) == {"a.age": "ok", "b.age": "ok"}
 
 
+@pytest.mark.parametrize("source", ["inherited", "user-config"])
+def test_rekey_requires_explicit_identity_to_retire_old_key(repo: Repo, source: str) -> None:
+    repo.rules({"a.age": [repo.public]})
+    plaintext = b"rotation fixture"
+    wrote = repo.cli("set", "a", "--stdin", "--write-lock", "--json", data=plaintext)
+    envelope(wrote, "set", 0)
+    ciphertext = repo.root / "a.age"
+    lockfile = repo.root / "agesecrets.lock.json"
+    before = ciphertext.read_bytes(), lockfile.read_bytes()
+    new_key, new_public = repo.generate("replacement")
+    repo.rules({"a.age": [new_public]})
+    if source == "inherited":
+        repo.paths["AGESECRETS_IDENTITY"] = str(repo.key)
+    else:
+        repo.user_config(f"identity = {json.dumps(str(repo.key))}\n")
+
+    rejected = repo.cli("rekey", "--json")
+    envelope(rejected, "rekey", 4)
+    assert json.loads(rejected.stdout)["error"]["code"] == "identity_mismatch"
+    assert (ciphertext.read_bytes(), lockfile.read_bytes()) == before
+
+    envelope(repo.cli("rekey", "--identity", str(repo.key), "--json"), "rekey", 0)
+    assert repo.run("age", "-d", "-i", str(new_key), "a.age").stdout == plaintext
+    assert _states(repo) == {"a.age": "ok"}
+    assert lockfile.read_bytes() != before[1]
+
+
 def test_stale_rekey_warns_before_creating_first_lockfile(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public], "b.age": [repo.public]}, armor=True)
     changed = repo.encrypt("a.age", b"needs armor")
