@@ -1,15 +1,17 @@
 """Compose the smaller adapters into agenix read, write, and session commands."""
 
 import os
+import signal
 import subprocess
 import sys
-import tempfile
+from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import age
 from .checks import inspect_file
-from .children import run_child, run_editor
+from .children import editor_command, run_child
 from .config import safe_path
 from .errors import AgesecretsError, ExitCode
 from .files import (
@@ -17,13 +19,16 @@ from .files import (
     private_file,
     read_regular,
     replace_files,
+    require_private_identity,
     require_regular_target,
     write_new_file,
 )
-from .gitdiff import require_git, run_git
+from .gitdiff import git_uses_textconv, require_git, run_git
+from .header import read_header
 from .input import read_sources
-from .manifest import load_manifest
+from .manifest import fingerprints, load_manifest
 from .output import CheckFinding, Result
+from .recipients import PQ_KINDS, parse_recipient
 from .rules import evaluate_rules, select_rules
 from .session import KeySession, op_enabled
 
@@ -81,6 +86,28 @@ def set_secrets(config: "RepoConfig", args: "Namespace") -> Result:
     return _report(targets, dry_run=args.dry_run)
 
 
+def _recipient_change(rule: "Rule", lock: "Manifest") -> tuple[dict[str, object], str]:
+    after = len(rule.recipients)
+    entry = lock.entry_for(rule) if lock.active else None
+    change: dict[str, object] = {"file": rule.name, "after": after}
+    if entry is not None:
+        previous, current = Counter(entry.recipients), Counter(fingerprints(rule))
+        added, removed = (current - previous).total(), (previous - current).total()
+        change.update(before=len(entry.recipients), added=added, removed=removed)
+        summary = (
+            f"recipients: +{added} -{removed}"
+            if added or removed
+            else f"recipients unchanged, {after}"
+        )
+    else:
+        before = None
+        with suppress(OSError, ValueError):
+            before = len(read_header(rule.path).stanza_types)
+        change.update(before=before, added=None, removed=None)
+        summary = f"recipients: {before if before is not None else 'unknown'} -> {after}, untracked"
+    return change, summary
+
+
 def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     """Decrypt all targets successfully before encrypting or staging any update."""
     rules = evaluate_rules(config)
@@ -89,17 +116,30 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     targets = [rule for rule in selected if rule.path.exists()]
     lock = load_manifest(config)
     if args.stale_only:
-        targets = [rule for rule in targets if inspect_file(rule, lock).status == "stale"]
+        targets = [
+            rule
+            for rule in targets
+            if inspect_file(rule, lock, require_pq=config.require_pq).status == "stale"
+        ]
     _preflight(targets, config)
+    changes = [_recipient_change(rule, lock) for rule in targets]
     if targets and not args.dry_run:
         with KeySession(config, rules) as session:
             key = session.identity
             _write([(rule, age.decrypt_bytes(rule.path, key)) for rule in targets], lock)
     report = _report(targets, dry_run=args.dry_run)
-    warnings = tuple(
-        CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing
+    warnings = [CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing]
+    if args.stale_only and not lock.active:
+        warnings.append(
+            CheckFinding("no_lockfile", "No lockfile; --stale-only can miss recipient rotations.")
+        )
+    return Result(
+        report.data | {"missing": missing, "changes": [change for change, _ in changes]},
+        tuple(warnings),
+        tuple(
+            f"{line} ({summary})" for line, (_, summary) in zip(report.lines, changes, strict=True)
+        ),
     )
-    return Result(report.data | {"missing": missing}, warnings, report.lines)
 
 
 def edit(config: "RepoConfig", args: "Namespace") -> Result:
@@ -128,12 +168,20 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
             (rule, age.decrypt_bytes(rule.path, key) if rule.path.exists() else b"")
             for rule in targets
         ]
+        editor, hardened = editor_command()
+        if not hardened:
+            warnings.append(
+                CheckFinding(
+                    "editor_unhardened", "Editor may persist plaintext outside the session."
+                )
+            )
         for rule, before in originals:
-            with tempfile.TemporaryDirectory(prefix="agesecrets-edit-") as directory:
+            with session.temp_dir("edit-") as directory:
                 path = Path(directory) / rule.path.stem
                 with private_file(path) as stream:
                     stream.write(before)
-                if run_editor(path, config.start) != 0 or not path.is_file() or path.is_symlink():
+                status = run_child([*editor, str(path)], config.start, terminal_io=True)
+                if status != 0 or not path.is_file() or path.is_symlink():
                     warnings.append(
                         CheckFinding("editor_aborted", "Editor aborted this file.", rule.name)
                     )
@@ -180,7 +228,7 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
 
 def _op_create(config: "RepoConfig", key: Path) -> None:
     try:
-        result = subprocess.run(  # noqa: S603
+        with subprocess.Popen(  # noqa: S603
             [  # noqa: S607
                 "op",
                 "document",
@@ -195,11 +243,15 @@ def _op_create(config: "RepoConfig", key: Path) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            check=False,
-            timeout=config.op_timeout,
-        )
-        if result.returncode == 0:
-            return
+        ) as process:
+            try:
+                process.communicate(timeout=config.op_timeout)
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
+            if process.returncode == 0:
+                return
     except subprocess.TimeoutExpired:
         pass
     raise AgesecretsError(
@@ -235,10 +287,12 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
     for path in paths:
         require_regular_target(path)
     existing = args.existing.resolve() if args.existing else None
-    if existing is not None and (existing in {recipient, backup, attrs} or not existing.is_file()):
+    if existing in paths:
         raise AgesecretsError(
             "invalid_identity", "Provide a separate existing regular identity file.", ExitCode.USAGE
         )
+    if existing is not None:
+        require_private_identity(existing)
     if not args.yes and (recipient.exists() or backup.exists()):
         raise AgesecretsError(
             "already_initialized",
@@ -251,14 +305,14 @@ def init(config: "RepoConfig", args: "Namespace") -> Result:
         age.require_tty(no_input=config.no_input)
         age.require_age()
         with (
-            KeySession(config, {}),
-            tempfile.TemporaryDirectory(prefix="agesecrets-init-") as directory,
+            KeySession(config, {}) as session,
+            session.temp_dir("init-") as directory,
         ):
             key = existing or (Path(directory) / "key")
             if existing is None:
                 age.keygen_pq(key)
             public = age.public_key(key)
-            if not public.startswith("age1pq1"):
+            if parse_recipient(public).kind not in PQ_KINDS:
                 raise AgesecretsError(
                     "not_pq", "Init requires a post-quantum age identity.", ExitCode.USAGE
                 )
@@ -288,8 +342,11 @@ def _session_rules(config: "RepoConfig") -> "dict[str, Rule]":
 def git(config: "RepoConfig", args: "Namespace") -> int:
     """Run Git with one verified identity shared by all text conversions."""
     require_git()
+    diff = args.command == "diff"
+    if not git_uses_textconv(args.child, diff=diff):
+        return run_git(config.start, None, args.child)
     with KeySession(config, _session_rules(config)) as session:
-        return run_git(config.start, session.identity, args.child, diff=args.command == "diff")
+        return run_git(config.start, session.identity, args.child, diff=diff)
 
 
 def execute(config: "RepoConfig", args: "Namespace") -> int:

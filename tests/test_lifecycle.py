@@ -45,11 +45,12 @@ def test_passphrase_interruption_restores_terminal_echo(
         repo.root,
         repo.paths,
         action=(b":", sig),
+        wait_noecho=True,
     )
     assert (result.code, result.prompts) == (128 + sig, 1), result.output
     assert result.echo_restored
     assert not list(repo.runtime.iterdir())
-    assert not list((repo.sandbox / "tmp").glob("agesecrets-init-*"))
+    assert not list((repo.sandbox / "tmp").glob("agesecrets-*"))
     assert before == {path: path.read_bytes() for path in repo.root.rglob("*") if path.is_file()}
 
 
@@ -231,6 +232,7 @@ time.sleep(10)""",
 
 def test_git_sigint_stops_git_before_session_cleanup_without_tty(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public]})
+    repo.run("git", "commit", "--allow-empty", "-qm", "fixture")
     repo.fake_op()
     shutdown = repo.sandbox / "git-interrupted"
     git = repo.sandbox / "bin/git"
@@ -253,7 +255,7 @@ print(os.getpgrp(), flush=True)
 raise SystemExit(git.wait())""",
     )
     with subprocess.Popen(  # noqa: S603
-        [str(repo.sandbox / "bin/agesecrets"), "git", "hash-object", "--stdin"],
+        [str(repo.sandbox / "bin/agesecrets"), "git", "log", "--stdin"],
         cwd=repo.root,
         env=repo.paths,
         stdin=subprocess.PIPE,

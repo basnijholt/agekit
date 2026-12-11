@@ -95,6 +95,56 @@ def test_git_diff_with_global_option_suppresses_configured_color(
     assert b"+working cleartext" in output
 
 
+def test_textconv_imports_installed_package_not_checkout(revision_history: Repo) -> None:
+    repo = revision_history
+    package = repo.root / "agesecrets"
+    package.mkdir()
+    sentinel = repo.sandbox / "checkout-code-ran"
+    for module in ("__init__.py", "__main__.py"):
+        (package / module).write_text(
+            f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\nraise SystemExit(1)\n"
+        )
+    for command in [("diff",), ("git", "diff")]:
+        result = repo.cli("--identity", str(repo.key), *command)
+        assert result.returncode == 0, result.stderr
+        assert b"+working cleartext" in result.stdout
+        assert not sentinel.exists()
+
+
+def test_verbose_git_commit_does_not_unlock_or_display_plaintext(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]}, armor=True)
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.encrypt("a.age", b"original fixture plaintext\n", armor=True)
+    repo.run("git", "add", ".")
+    repo.run("git", "commit", "-qm", "fixture")
+    repo.encrypt("a.age", b"updated fixture plaintext\n", armor=True)
+    (repo.root / "note.txt").write_text("normal text diff\n")
+    repo.run("git", "add", ".")
+    calls = repo.fake_op()
+    repo.paths["AGESECRETS_TEXTCONV_KEY"] = str(repo.key)
+    recorded = repo.sandbox / "commit-message"
+    repo.paths["GIT_EDITOR"] = str(
+        repo.script(
+            "editor",
+            f"""import os, sys
+from pathlib import Path
+assert 'AGESECRETS_TEXTCONV_KEY' not in os.environ
+Path({str(recorded)!r}).write_bytes(Path(sys.argv[1]).read_bytes())
+raise SystemExit(1)""",
+        )
+    )
+    assert repo.cli("git", "commit", "-v").returncode != 0
+    assert not calls.exists()
+    assert not list(repo.runtime.iterdir())
+    message = recorded.read_bytes()
+    assert message == (repo.root / ".git/COMMIT_EDITMSG").read_bytes()
+    assert b"fixture plaintext" not in message
+    assert b"+normal text diff" in message
+    opts = ("--identity", str(repo.key), "git")
+    assert b"+updated fixture plaintext" in repo.cli(*opts, "-C", ".", "diff", "--cached").stdout
+    assert b"+original fixture plaintext" in repo.cli(*opts, "--paginate", "show", "HEAD").stdout
+
+
 def test_interactive_edit_shows_diff_with_same_unlock(revision_history: Repo) -> None:
     repo = revision_history
     repo.paths["EDITOR"] = str(
@@ -273,6 +323,10 @@ def test_key_permissions_and_cleanup_on_success_sigint_and_sigterm(repo: Repo) -
     stale = repo.runtime / "agesecrets-session-2147483647-stale"
     stale.mkdir(mode=0o700)
     (stale / "key").touch(mode=0o600)
+    for operation in ("edit", "init"):
+        residue = stale / f"{operation}-leftover"
+        residue.mkdir(mode=0o700)
+        (residue / "plaintext").touch(mode=0o600)
     previous = repo.runtime / f"agesecrets-session-{os.getpid()}-live"
     previous.mkdir(mode=0o700)
     repo.script(
@@ -377,7 +431,7 @@ def test_exec_ssh_1password_override_precedence(
     if op_env is not None:
         repo.paths["AGESECRETS_OP_OVER_SSH"] = op_env
     if toml_override:
-        (repo.root / ".agesecrets.toml").write_text("op_over_ssh = true\n")
+        repo.user_config("op_over_ssh = true\n")
     result = repo.tty(*flags, "exec", "--", "sh", "-c", 'test "$AGESECRETS_SESSION" = 1')
     assert (result.code, result.prompts) == (0, 0 if uses_op else 1), result.output
     if uses_op:

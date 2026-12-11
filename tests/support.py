@@ -28,13 +28,14 @@ class PtyResult:
     echo_restored: bool
 
 
-def terminal(  # noqa: C901, PLR0912, PLR0915
+def terminal(  # noqa: C901, PLR0912, PLR0913, PLR0915
     argv: list[str],
     cwd: Path,
     child_env: dict[str, str],
     *,
     answer: bytes = _PASSPHRASE,
     action: tuple[bytes, bytes | signal.Signals] | None = None,
+    wait_noecho: bool = False,
 ) -> PtyResult:
     master, slave = pty.openpty()
     initial_echo = termios.tcgetattr(master)[3] & termios.ECHO
@@ -44,6 +45,18 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
             os.close(master)
             os.login_tty(slave)
             os.chdir(cwd)
+            signal.pthread_sigmask(signal.SIG_SETMASK, set())
+            for sig in (
+                signal.SIGINT,
+                signal.SIGQUIT,
+                signal.SIGTERM,
+                signal.SIGHUP,
+                signal.SIGTSTP,
+                signal.SIGTTIN,
+                signal.SIGTTOU,
+                signal.SIGPIPE,
+            ):
+                signal.signal(sig, signal.SIG_DFL)
             os.execvpe(argv[0], argv, child_env)  # noqa: S606
         finally:
             os._exit(127)
@@ -53,6 +66,7 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
     prompts = cursor = 0
     ended = interrupted = False
     status = None
+    echo_deadline = None
     try:
         while time.monotonic() < deadline:
             if not ended and select.select([master], [], [], 0.05)[0]:
@@ -64,7 +78,15 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
                     data = b""  # Linux uses EIO; macOS uses EOF.
                 output.extend(data)
                 ended = not data
-                if action is not None and action[0] in output:
+            elif ended:
+                time.sleep(0.01)
+            if not ended and action is not None and action[0] in output:
+                if wait_noecho and termios.tcgetattr(master)[3] & termios.ECHO:
+                    if echo_deadline is None:
+                        echo_deadline = time.monotonic() + 3
+                    elif time.monotonic() >= echo_deadline:
+                        raise AssertionError("Passphrase prompt did not disable terminal echo")
+                else:
                     response = action[1]
                     action = None
                     if isinstance(response, bytes):
@@ -75,13 +97,11 @@ def terminal(  # noqa: C901, PLR0912, PLR0915
                     else:
                         os.kill(pid, response)
                         interrupted = True
-                for match in _PROMPT.finditer(output, cursor):
-                    cursor = match.end()
-                    prompts += 1
-                    if not interrupted:
-                        os.write(master, answer)
-            elif ended:
-                time.sleep(0.01)
+            for match in _PROMPT.finditer(output, cursor):
+                cursor = match.end()
+                prompts += 1
+                if not interrupted and not (wait_noecho and action is not None):
+                    os.write(master, answer)
             if status is None:
                 completed, child_status = os.waitpid(pid, os.WNOHANG)
                 if completed:
@@ -114,6 +134,14 @@ class Repo:
     @property
     def runtime(self) -> Path:
         return Path(self.paths["XDG_RUNTIME_DIR"])
+
+    def user_config(self, text: str) -> None:
+        config_home = Path(self.paths.get("XDG_CONFIG_HOME", "."))
+        if not config_home.is_absolute():
+            config_home = Path(self.paths["HOME"]) / ".config"
+        config = config_home / "agesecrets/config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text)
 
     def run(
         self, *args: str, data: bytes | None = None, cwd: Path | None = None, check: bool = True
@@ -171,13 +199,13 @@ class Repo:
         result = self.tty("init", str(self.key), "--no-op", "--name", "fixture")
         assert (result.code, result.prompts) == (0, 2), result.output
 
-    def fake_op(self, key: Path | None = None) -> Path:
+    def fake_op(self, key: Path | None = None, *, document: str = "age-pq-key") -> Path:
         log = self.sandbox / "op-calls"
         self.script(
             "op",
             f"""from pathlib import Path
 import sys
-assert sys.argv[1:3] == ['document', 'get']
+assert sys.argv[1:] == ['document', 'get', '--', {document!r}]
 with Path({str(log)!r}).open('a') as stream:
     stream.write('get\\n')
 sys.stdout.buffer.write(Path({str(key or self.key)!r}).read_bytes())""",

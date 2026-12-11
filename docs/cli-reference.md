@@ -52,7 +52,8 @@ usage: agesecrets [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                   [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                   [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                   [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                  [--skip-empty-recipients] [--version]
+                  [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                  [--version]
                   {init,edit,set,rekey,decrypt,status,list,check,verify,doctor,diff,git,exec,shell} ...
 
 Unlock once. Manage post-quantum agenix secrets with age and Git.
@@ -73,7 +74,8 @@ positional arguments:
     doctor              Check tools, Git settings, rules, recipients and backup
                         headers.
     diff                Show decrypted Git diffs with no persistent textconv cache.
-    git                 Run Git with a session-local decrypted diff driver.
+    git                 Run Git; enable decrypted text conversion only for diff, log,
+                        show, blame, and grep.
     exec                Run a command with an unlocked identity for its lifetime.
     shell               Open a shell holding an unlocked identity until exit.
 
@@ -97,6 +99,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --version             show program's version number and exit
 
 Examples: agesecrets status --json · agesecrets set app/token --stdin · agesecrets
@@ -110,7 +114,8 @@ usage: agesecrets init [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                        [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                        [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                        [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                       [--skip-empty-recipients] [--name NAME] [--yes] [--dry-run]
+                       [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                       [--name NAME] [--yes] [--dry-run]
                        [EXISTING_KEY]
 
 Generate or import a PQ identity and create its passphrase backup.
@@ -138,6 +143,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --name NAME           personal key stem (default: configured, discovered, or
                         personal)
   --yes                 allow replacing the recipient or backup
@@ -153,7 +160,8 @@ usage: agesecrets edit [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                        [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                        [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                        [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                       [--skip-empty-recipients] [--no-diff] [--dry-run]
+                       [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                       [--no-diff] [--dry-run]
                        NAME [NAME ...]
 
 Edit one or more secrets after a single unlock.
@@ -181,6 +189,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --no-diff             do not show the decrypted changes
   --dry-run             plan changes without mutating files
 
@@ -194,8 +204,9 @@ usage: agesecrets set [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                       [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                       [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                       [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                      [--skip-empty-recipients] (--from-file PATH | --stdin |
-                      --entry NAME=PATH | --batch-json {-}) [--dry-run]
+                      [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                      (--from-file PATH | --stdin | --entry NAME=PATH |
+                      --batch-json {-}) [--dry-run]
                       [NAME]
 
 Encrypt secrets without unlocking an identity.
@@ -223,6 +234,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --from-file PATH      read input bytes from a file
   --stdin               read raw bytes from stdin
   --entry NAME=PATH     read multiple named files
@@ -240,7 +253,8 @@ usage: agesecrets rekey [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                         [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                         [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                         [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                        [--skip-empty-recipients] [--all | --stale-only] [--dry-run]
+                        [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                        [--all | --stale-only] [--dry-run]
                         [NAME ...]
 
 Re-encrypt existing secrets to their current rules after one unlock.
@@ -268,6 +282,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --all                 rekey all selected files (the default)
   --stale-only          rekey only files with detected drift
   --dry-run             plan changes without mutating files
@@ -283,8 +299,8 @@ usage: agesecrets decrypt [-h] [--repo REPO] [--rules RULES] [--identity IDENTIT
                           [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                           [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT]
                           [--json] [--no-input] [--no-op] [--op-over-ssh]
-                          [--write-lock] [--skip-empty-recipients] (--stdout |
-                          -o FILE)
+                          [--write-lock] [--skip-empty-recipients] [--require-pq]
+                          [--no-require-pq] (--stdout | -o FILE)
                           NAME
 
 Decrypt one secret to an explicit destination.
@@ -312,6 +328,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --stdout              explicitly print plaintext
   -o, --output FILE     write a new owner-only file
 
@@ -326,7 +344,8 @@ usage: agesecrets status [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY
                          [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                          [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT]
                          [--json] [--no-input] [--no-op] [--op-over-ssh]
-                         [--write-lock] [--skip-empty-recipients] [--strict]
+                         [--write-lock] [--skip-empty-recipients] [--require-pq]
+                         [--no-require-pq] [--strict]
 
 Inspect ciphertext shape and optional lockfile without unlocking.
 
@@ -350,6 +369,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --strict              also fail on orphan or unverified files
 
 Examples: agesecrets status --json
@@ -362,7 +383,8 @@ usage: agesecrets status [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY
                          [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                          [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT]
                          [--json] [--no-input] [--no-op] [--op-over-ssh]
-                         [--write-lock] [--skip-empty-recipients] [--strict]
+                         [--write-lock] [--skip-empty-recipients] [--require-pq]
+                         [--no-require-pq] [--strict]
 
 Inspect ciphertext shape and optional lockfile without unlocking.
 
@@ -386,6 +408,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --strict              also fail on orphan or unverified files
 
 Examples: agesecrets status --json
@@ -398,7 +422,8 @@ usage: agesecrets check [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                         [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                         [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                         [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                        [--skip-empty-recipients] [--strict]
+                        [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                        [--strict]
 
 Inspect and authenticate every existing rule file after one unlock.
 
@@ -422,6 +447,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --strict              also fail on orphan or unverified files
 
 Examples: agesecrets check --strict --identity ./test.key
@@ -434,7 +461,8 @@ usage: agesecrets check [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                         [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                         [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                         [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                        [--skip-empty-recipients] [--strict]
+                        [--skip-empty-recipients] [--require-pq] [--no-require-pq]
+                        [--strict]
 
 Inspect and authenticate every existing rule file after one unlock.
 
@@ -458,6 +486,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
   --strict              also fail on orphan or unverified files
 
 Examples: agesecrets check --strict --identity ./test.key
@@ -470,7 +500,8 @@ usage: agesecrets doctor [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY
                          [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                          [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT]
                          [--json] [--no-input] [--no-op] [--op-over-ssh]
-                         [--write-lock] [--skip-empty-recipients]
+                         [--write-lock] [--skip-empty-recipients] [--require-pq]
+                         [--no-require-pq]
 
 Check tools, Git settings, rules, recipients and backup headers.
 
@@ -494,6 +525,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
 
 Examples: agesecrets doctor --json
 ```
@@ -505,7 +538,7 @@ usage: agesecrets diff [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                        [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                        [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                        [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                       [--skip-empty-recipients]
+                       [--skip-empty-recipients] [--require-pq] [--no-require-pq]
 
 Show decrypted Git diffs with no persistent textconv cache.
 
@@ -529,6 +562,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
 
 Examples: agesecrets diff --cached -- secrets/app.age
 ```
@@ -540,9 +575,9 @@ usage: agesecrets git [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                       [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                       [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                       [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                      [--skip-empty-recipients]
+                      [--skip-empty-recipients] [--require-pq] [--no-require-pq]
 
-Run Git with a session-local decrypted diff driver.
+Run Git; enable decrypted text conversion only for diff, log, show, blame, and grep.
 
 options:
   -h, --help            show this help message and exit
@@ -564,6 +599,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
 
 Examples: agesecrets git log -p -- secrets/app.age
 ```
@@ -575,7 +612,7 @@ usage: agesecrets exec [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                        [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                        [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                        [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                       [--skip-empty-recipients]
+                       [--skip-empty-recipients] [--require-pq] [--no-require-pq]
 
 Run a command with an unlocked identity for its lifetime.
 
@@ -599,6 +636,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
 
 Examples: agesecrets exec -- sh -c 'agesecrets diff && agesecrets check'
 ```
@@ -610,7 +649,7 @@ usage: agesecrets shell [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY]
                         [--recipient RECIPIENT] [--locked-key LOCKED_KEY]
                         [--op-document OP_DOCUMENT] [--op-timeout OP_TIMEOUT] [--json]
                         [--no-input] [--no-op] [--op-over-ssh] [--write-lock]
-                        [--skip-empty-recipients]
+                        [--skip-empty-recipients] [--require-pq] [--no-require-pq]
 
 Open a shell holding an unlocked identity until exit.
 
@@ -634,6 +673,8 @@ options:
   --write-lock          enable the optional ciphertext drift manifest
   --skip-empty-recipients
                         skip blank recipient entries on writes
+  --require-pq          require PQ recipients (default)
+  --no-require-pq       allow classical-only rules
 
 Examples: agesecrets shell --no-op
 ```

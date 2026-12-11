@@ -1,6 +1,7 @@
 """Load Nix or TOML rules and validate paths and recipients."""
 
 import json
+import os
 import shutil
 import subprocess
 import tomllib
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, TypeAlias
 from . import files
 from .config import is_toml_rules, relative_path, safe_path
 from .errors import AgesecretsError, ExitCode
-from .recipients import Recipient, parse_recipient
+from .recipients import PQ_KINDS, Recipient, parse_recipient
 
 if TYPE_CHECKING:
     from .config import RepoConfig
@@ -24,6 +25,17 @@ _EXPRESSION = (
     "(_: r: { publicKeys = r.publicKeys or null; armor = r.armor or false; }) (import rulesFile)"
 )
 _MAX_GROUP_VISITS = 2
+_NIX_RESTRICTIONS = [
+    "--option",
+    "restrict-eval",
+    "true",
+    "--option",
+    "allow-import-from-derivation",
+    "false",
+    "--option",
+    "allowed-uris",
+    "",
+]
 _TomlTree: TypeAlias = tuple["str | _TomlTree", ...]
 
 
@@ -39,6 +51,13 @@ class Rule:
 
     def validate_write(self, *, skip_empty: bool) -> None:
         """Refuse writes with invalid recipients or unacknowledged empty entries."""
+        if self.issues == ("non_pq_recipient",):
+            raise AgesecretsError(
+                "non_pq_recipient",
+                "A target rule contains a non-post-quantum recipient.",
+                ExitCode.CHECK,
+                "Use --no-require-pq to allow classical-only rules.",
+            )
         if not self.recipients or any(
             not skip_empty or i != "empty_recipient" for i in self.issues
         ):
@@ -50,7 +69,7 @@ class Rule:
             )
 
 
-def _rule(base: Path, name: str, value: object) -> Rule:
+def _rule(base: Path, name: str, value: object, *, require_pq: bool) -> Rule:
     path = safe_path(base, name)
     if path.suffix != ".age" or name != path.relative_to(base).as_posix():
         raise AgesecretsError(
@@ -62,11 +81,11 @@ def _rule(base: Path, name: str, value: object) -> Rule:
     armor = value.get("armor", False)
     if not isinstance(armor, bool):
         raise AgesecretsError("invalid_rule", "Rule armor must be boolean.", ExitCode.USAGE)
-    recipients, issues = _recipients(keys)
+    recipients, issues = _recipients(keys, require_pq=require_pq)
     return Rule(name, path, recipients, armor, issues)
 
 
-def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
+def _recipients(keys: object, *, require_pq: bool) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     # Nix supplies a JSON list; TOML streams leaves from the validated group graph.
     if not isinstance(keys, (list, Iterator)):
         return (), ("invalid_recipients",)
@@ -89,8 +108,11 @@ def _recipients(keys: object) -> tuple[tuple[Recipient, ...], tuple[str, ...]]:
     if not recipients and not issues:
         issues.add("empty_recipient")
     kinds = {recipient.kind for recipient in recipients.values()}
-    if "mlkem768x25519" in kinds and len(kinds) > 1:
+    non_pq = kinds - PQ_KINDS
+    if non_pq and kinds & PQ_KINDS:
         issues.add("mixed_recipients")
+    if non_pq and require_pq:
+        issues.add("non_pq_recipient")
     return tuple(recipients.values()), tuple(sorted(issues))
 
 
@@ -179,7 +201,7 @@ def _toml_leaves(tree: _TomlTree) -> Iterator[str]:
                 stack.append(iter(item))
 
 
-def _toml_rules(path: Path) -> dict[str, Rule]:
+def _toml_rules(path: Path, *, require_pq: bool) -> dict[str, Rule]:
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
@@ -207,6 +229,7 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
             path.parent,
             name,
             {"publicKeys": _toml_leaves(tree), "armor": value.get("armor", False)},
+            require_pq=require_pq,
         )
     return rules
 
@@ -214,9 +237,25 @@ def _toml_rules(path: Path) -> dict[str, Rule]:
 def nix_command() -> list[str]:
     """Select the classic evaluator, falling back only when it is absent."""
     if shutil.which("nix-instantiate"):
-        return ["nix-instantiate", "--eval", "--strict", "--json"]
+        return [
+            "nix-instantiate",
+            "--eval",
+            "--strict",
+            "--json",
+            "--readonly-mode",
+            *_NIX_RESTRICTIONS,
+        ]
     if shutil.which("nix"):
-        return ["nix", "--extra-experimental-features", "nix-command", "eval", "--json", "--impure"]
+        return [
+            "nix",
+            "--extra-experimental-features",
+            "nix-command",
+            "eval",
+            "--json",
+            "--impure",
+            "--read-only",
+            *_NIX_RESTRICTIONS,
+        ]
     raise AgesecretsError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
 
 
@@ -228,7 +267,7 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
     if is_toml_rules(config.selected_rules):
-        return _toml_rules(rules)
+        return _toml_rules(rules, require_pq=config.require_pq)
     command = nix_command()
     args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
     if command[0] == "nix":
@@ -236,8 +275,9 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
         args[-1] = "{ rulesFile }: { result = (" + _EXPRESSION + ") { inherit rulesFile; }; }"
         args.append("result")
     result = subprocess.run(  # noqa: S603
-        [*command, *args],
+        [*command, "-I", f"agesecrets-rules={rules.parent}", *args],
         cwd=rules.parent,
+        env=os.environ | {"NIX_PATH": ""},
         capture_output=True,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
@@ -253,7 +293,10 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
         raise AgesecretsError(
             "rules_eval", "Failed to evaluate agenix rules.", ExitCode.USAGE
         ) from None
-    return {name: _rule(rules.parent, name, value) for name, value in raw.items()}
+    return {
+        name: _rule(rules.parent, name, value, require_pq=config.require_pq)
+        for name, value in raw.items()
+    }
 
 
 def select_rules(rules: dict[str, Rule], names: list[str]) -> list[Rule]:

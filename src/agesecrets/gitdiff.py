@@ -13,6 +13,31 @@ from .output import color_enabled
 
 _KEY = "AGESECRETS_TEXTCONV_KEY"
 _FALLBACK = b"(not decryptable with current identity)\n"
+_GIT_VALUES = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+    "--attr-source",
+}
+_GIT_FLAGS = {
+    "-p",
+    "--paginate",
+    "-P",
+    "--no-pager",
+    "--bare",
+    "--no-replace-objects",
+    "--no-lazy-fetch",
+    "--no-optional-locks",
+    "--no-advice",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+}
 
 
 def require_git() -> None:
@@ -39,18 +64,40 @@ def _validate_options(args: list[str]) -> None:
             )
 
 
-def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int:
+def git_uses_textconv(args: list[str], *, diff: bool = False) -> bool:
+    """Allow textconv only for an explicit diff or a recognized read-only Git command."""
+    if diff:
+        return True
+    tokens = iter(args)
+    for arg in tokens:
+        flag, sep, _ = arg.partition("=")
+        if arg in _GIT_FLAGS or (sep and flag == "--exec-path"):
+            continue
+        if flag in _GIT_VALUES:
+            if not sep:
+                next(tokens, None)
+        elif not arg.startswith(("-C", "-c")):
+            return arg in {"diff", "log", "show", "blame", "grep"}
+    return False
+
+
+def run_git(cwd: Path, key: Path | None, args: list[str], *, diff: bool = False) -> int:
     """Run Git with an ephemeral textconv and an unconditional cache override."""
     require_git()
     if not diff:
         _validate_options(args)
-    command = shlex.join([sys.executable, "-m", "agesecrets", "_textconv"])
-    child_env = os.environ | {_KEY: str(key)}
-    package_root = str(Path(__file__).resolve().parents[1])
-    python_path = child_env.get("PYTHONPATH")
-    child_env["PYTHONPATH"] = (
-        os.pathsep.join([package_root, python_path]) if python_path else package_root
-    )
+    child_env = os.environ.copy()
+    driver_args = ["-c", "diff.age.cachetextconv=false"]
+    child_env.pop(_KEY, None)
+    if key is not None and git_uses_textconv(args, diff=diff):
+        command = shlex.join([sys.executable, "-P", "-m", "agesecrets", "_textconv"])
+        driver_args += ["-c", f"diff.age.textconv={command}"]
+        child_env[_KEY] = str(key)
+        package_root = str(Path(__file__).resolve().parents[1])
+        python_path = child_env.get("PYTHONPATH")
+        child_env["PYTHONPATH"] = (
+            os.pathsep.join([package_root, python_path]) if python_path else package_root
+        )
     child_args = ["diff", *args] if diff else args.copy()
     no_color = not color_enabled()
     color_args = ["-c", "color.ui=never", "-c", "color.diff=never"] if no_color else []
@@ -67,15 +114,7 @@ def run_git(cwd: Path, key: Path, args: list[str], *, diff: bool = False) -> int
         )
         child_args.insert(last_color + 1, "--no-color")
     return run_child(
-        [
-            "git",
-            "-c",
-            "diff.age.cachetextconv=false",
-            "-c",
-            f"diff.age.textconv={command}",
-            *color_args,
-            *child_args,
-        ],
+        ["git", *driver_args, *color_args, *child_args],
         cwd,
         child_env,
         cancel_on_sigint=True,

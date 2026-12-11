@@ -1,10 +1,14 @@
 import hashlib
 import json
+import os
 import shutil
+import stat
+import time
 from pathlib import Path
 
 import pytest
 
+from agesecrets.files import replace_files, write_new_file
 from tests.support import Repo, envelope
 
 _CANARY = b"synthetic-private-content\x00\xff\n"
@@ -84,6 +88,64 @@ print('synthetic op output must remain private')""",
     assert (result.code, result.prompts) == (0, 2), result.output
     assert b"synthetic op output" not in result.output
     assert repo.key.read_bytes() == existing
+
+
+def test_init_op_create_timeout_kills_process_group(repo: Repo) -> None:
+    ready, leaked = repo.sandbox / "op-child-ready", repo.sandbox / "op-child-leaked"
+    child = repo.script(
+        "op-child",
+        f"""import time
+from pathlib import Path
+Path({str(ready)!r}).touch()
+time.sleep(2)
+Path({str(leaked)!r}).touch()""",
+    )
+    repo.script(
+        "op",
+        f"""import subprocess, time
+subprocess.Popen([{str(child)!r}])
+time.sleep(20)""",
+    )
+    result = repo.tty("init", str(repo.key), "--op-timeout", "0.75", "--json")
+    assert (result.code, result.prompts) == (4, 2), result.output
+    assert b'"code": "op_create_failed"' in result.output
+    assert ready.exists()
+    time.sleep(2)
+    assert not leaked.exists()
+    assert not list(repo.runtime.iterdir())
+    assert not (repo.root / "keys").exists()
+
+
+def test_init_rejects_nonprivate_import(repo: Repo) -> None:
+    repo.key.chmod(0o644)
+    result = repo.cli("init", str(repo.key), "--json")
+    envelope(result, "init", 4)
+    assert json.loads(result.stdout)["error"]["code"] == "identity_permissions"
+
+
+def test_public_replacements_respect_umask_and_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced: list[tuple[str, int]] = []
+
+    def fsync(fd: int) -> None:
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            synced.append(("dir", info.st_ino))
+        else:
+            synced.append(("file", info.st_size))
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    a, b, private = (tmp_path / name for name in ("a", "b", "private"))
+    previous = os.umask(0o022)
+    try:
+        replace_files({a: b"a", b: b"bb"})
+        write_new_file(private, b"private")
+        assert os.umask(0o022) == 0o022
+    finally:
+        os.umask(previous)
+    assert [stat.S_IMODE(path.stat().st_mode) for path in (a, b, private)] == [0o644, 0o644, 0o600]
+    assert synced == [("file", 1), ("file", 2), ("dir", tmp_path.stat().st_ino), ("file", 7)]
 
 
 def test_set_all_input_modes_never_unlock_or_echo_plaintext(repo: Repo) -> None:
@@ -232,6 +294,34 @@ p.write_bytes(p.read_bytes() + b' edited')""",
     assert not list(repo.runtime.iterdir())
 
 
+@pytest.mark.parametrize("editor", ["custom-editor", "vi", "vim", "nvim"])
+def test_edit_buffers_use_private_session_and_warn_for_custom_editor(
+    repo: Repo, editor: str
+) -> None:
+    names = ("a.age", "b.age")
+    repo.rules({name: [repo.public] for name in names})
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            editor,
+            """import os, sys
+from pathlib import Path
+p = Path(sys.argv[-1])
+assert p.parent.name.startswith('edit-')
+session = p.parent.parent
+assert session.name.startswith(f'agesecrets-session-{os.getppid()}-')
+assert session.parent == Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+p.write_bytes(b'edited fixture')""",
+        )
+    )
+    result = repo.tty("edit", *names, "--identity", str(repo.key), "--json")
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert [w["code"] for w in json.loads(result.output)["warnings"]] == (
+        ["editor_unhardened"] if editor == "custom-editor" else []
+    )
+    assert [_decrypt(repo, name) for name in names] == [b"edited fixture"] * len(names)
+    assert not list(repo.runtime.iterdir())
+
+
 def test_edits_skip_unchanged_aborted_and_removed_files(repo: Repo) -> None:
     files = {f"secrets/{c}.age": [repo.public] for c in "abc"}
     repo.rules(files)
@@ -253,7 +343,11 @@ if p.name == 'c':
     )
     result = repo.tty("edit", "a", "b", "c", "--identity", str(repo.key), "--json")
     assert (result.code, result.prompts) == (0, 0), result.output
-    assert [w["code"] for w in json.loads(result.output)["warnings"]] == ["editor_aborted"] * 2
+    assert [w["code"] for w in json.loads(result.output)["warnings"]] == [
+        "editor_unhardened",
+        "editor_aborted",
+        "editor_aborted",
+    ]
     assert before == {name: (repo.root / name).read_bytes() for name in files}
 
 
@@ -278,6 +372,34 @@ def test_rekey_six_files_one_prompt_and_recipient_rotation(repo: Repo) -> None:
         assert after.returncode != 0
         assert not after.stdout
     assert not list(repo.runtime.iterdir())
+
+
+def test_rekey_without_lockfile_reports_untracked_counts_and_warns_on_stale_only(
+    repo: Repo,
+) -> None:
+    _, first = repo.generate("first")
+    _, second = repo.generate("second")
+    repo.encrypt("a.age", b"fixture", repo.public, first)
+    repo.rules({"a.age": [repo.public, second]})
+    stale = repo.cli("rekey", "--stale-only", "--json")
+    assert envelope(stale, "rekey", 0) == {
+        "files": [],
+        "dry_run": False,
+        "missing": [],
+        "changes": [],
+    }
+    assert [w["code"] for w in json.loads(stale.stdout)["warnings"]] == ["no_lockfile"]
+
+    planned = repo.cli("rekey", "--dry-run", "--json")
+    assert envelope(planned, "rekey", 0)["changes"] == [
+        {"file": "a.age", "before": 2, "after": 2, "added": None, "removed": None}
+    ]
+    actual = repo.cli("rekey", "--identity", str(repo.key))
+    assert (actual.returncode, actual.stdout, actual.stderr) == (
+        0,
+        b"Wrote a.age (recipients: 2 -> 2, untracked)\n",
+        b"",
+    )
 
 
 def test_rekey_decrypts_every_target_before_any_write(repo: Repo) -> None:

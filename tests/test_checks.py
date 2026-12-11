@@ -1,9 +1,12 @@
 import json
+from collections import Counter
+from pathlib import Path
 from typing import cast
 
 import pytest
 
 from agesecrets.header import read_header
+from agesecrets.recipients import parse_recipient
 from tests.support import Repo, envelope
 
 
@@ -32,14 +35,100 @@ def test_public_header_agrees_with_real_age_inspect(repo: Repo, kind: str, *, ar
     assert header.armor is actual["armor"] is armor
     assert list(header.stanza_types) == actual["stanza_types"] == [expected_stanza]
     repo.rules({"a.age": [recipient]}, armor=armor)
-    assert _states(repo) == {"a.age": "shape_ok"}
+    policy = () if kind == "pq" else ("--no-require-pq",)
+    assert _states(repo, *policy, strict=True) == {"a.age": "shape_ok"}
     if kind.startswith("ssh-"):
         ssh_other = repo.sandbox / "ssh-other"
         repo.run(
             "ssh-keygen", "-q", "-t", kind.removeprefix("ssh-"), "-N", "", "-f", str(ssh_other)
         )
         repo.rules({"a.age": [ssh_other.with_suffix(".pub").read_text()]}, armor=armor)
-        assert _states(repo) == {"a.age": "stale"}
+        assert _states(repo, *policy) == {"a.age": "stale"}
+
+
+def test_classical_ciphertext_requires_explicit_opt_out(repo: Repo) -> None:
+    key, public = repo.generate("classic", pq=False)
+    repo.rules({"a.age": [public]})
+    recipients = repo.root / "recipients"
+    recipients.mkdir()
+    (recipients / "classic.txt").write_text(public)
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    opts = ("a", "--stdin", "--json")
+    denied = repo.cli("set", *opts, data=b"fixture")
+    envelope(denied, "set", 3)
+    assert json.loads(denied.stdout)["error"]["code"] == "non_pq_recipient"
+    assert not (repo.root / "a.age").exists()
+    envelope(repo.cli("set", *opts, "--no-require-pq", data=b"fixture"), "set", 0)
+
+    for command, flags in (
+        ("status", ("--strict",)),
+        ("check", ("--identity", str(key))),
+        ("doctor", ()),
+    ):
+        denied = repo.cli(command, "--json", *flags)
+        data = envelope(denied, command, 3)
+        non_pq_files = {
+            w["file"]
+            for w in json.loads(denied.stdout)["warnings"]
+            if w["code"] == "non_pq_recipient"
+        }
+        assert non_pq_files == (
+            {"a.age", "recipients/classic.txt"} if command == "doctor" else {"a.age"}
+        )
+        if command != "doctor":
+            assert data["files"] == [
+                {"name": "a.age", "status": "stale", "reason": "non_pq_stanza"}
+            ]
+        envelope(repo.cli(command, "--json", "--no-require-pq", *flags), command, 0)
+
+    repo.user_config("require_pq = false\n")
+    assert _states(repo, strict=True) == {"a.age": "shape_ok"}
+    repo.paths["AGESECRETS_REQUIRE_PQ"] = "true"
+    assert _states(repo, strict=True, code=3) == {"a.age": "stale"}
+    repo.paths["AGESECRETS_REQUIRE_PQ"] = "false"
+    assert _states(repo, strict=True) == {"a.age": "shape_ok"}
+    assert _states(repo, "--require-pq", strict=True, code=3) == {"a.age": "stale"}
+
+
+def test_tagged_pq_recipient_works_with_regular_pq(repo: Repo) -> None:
+    # Public recipient examples from https://c2sp.org/age#p-256-tag
+    tagged = (Path(__file__).parent / "data/tagged-pq.txt").read_text().strip()
+    classic_tag = "age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e"
+    assert parse_recipient(tagged).kind == "mlkem768p256tag"
+    assert parse_recipient(classic_tag).kind == "p256tag"
+    with pytest.raises(ValueError, match="Invalid age recipient"):
+        parse_recipient("age1tagpq1n8306u")  # Valid Bech32 checksum, zero decoded bytes.
+    repo.rules({"a.age": [repo.public, tagged]})
+    recipients = repo.root / "recipients"
+    recipients.mkdir()
+    (recipients / "regular.txt").write_text(repo.public)
+    (recipients / "tagged.txt").write_text(tagged)
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    envelope(repo.cli("set", "a", "--stdin", "--json", data=b"fixture"), "set", 0)
+    envelope(repo.cli("doctor", "--json"), "doctor", 0)
+    assert _states(repo, strict=True) == {"a.age": "shape_ok"}
+    path = repo.root / "a.age"
+    inspected = json.loads(repo.run("age-inspect", "--json", str(path)).stdout)
+    assert (
+        Counter(read_header(path).stanza_types)
+        == Counter(inspected["stanza_types"])
+        == {"mlkem768x25519": 1, "mlkem768p256tag": 1}
+    )
+    _, classic = repo.generate("classic", pq=False)
+    for other in (classic, classic_tag):
+        repo.rules({"a.age": [tagged, other]})
+        for flags, codes in (
+            ((), {"mixed_recipients", "non_pq_recipient"}),
+            (("--no-require-pq",), {"mixed_recipients"}),
+        ):
+            status = repo.cli("status", "--strict", "--json", *flags)
+            data = envelope(status, "status", 3)
+            assert data["files"] == [
+                {"name": "a.age", "status": "stale", "reason": "shape_mismatch"}
+            ]
+            assert {w["code"] for w in json.loads(status.stdout)["warnings"]} == codes
 
 
 def test_status_shape_mismatches_orphans_and_grease(repo: Repo) -> None:
@@ -94,9 +183,18 @@ def test_lock_catches_same_count_rotation_and_ciphertext_drift(repo: Repo) -> No
     assert _states(repo) == {name: "ok"}
     repo.rules({name: [second, repo.public]})
     assert _states(repo) == {name: "stale"}
-    envelope(
-        repo.cli("rekey", "a", "--stale-only", "--json", "--identity", str(repo.key)), "rekey", 0
+    planned = repo.cli("rekey", "a", "--stale-only", "--dry-run", "--json")
+    assert envelope(planned, "rekey", 0)["changes"] == [
+        {"file": name, "before": 2, "after": 2, "added": 1, "removed": 1}
+    ]
+    changed = repo.cli("rekey", "a", "--stale-only", "--identity", str(repo.key))
+    assert (changed.returncode, changed.stdout, changed.stderr) == (
+        0,
+        b"Wrote secrets/a.age (recipients: +1 -1)\n",
+        b"",
     )
+    unchanged = repo.cli("rekey", "a", "--dry-run")
+    assert unchanged.stdout == b"Would write secrets/a.age (recipients unchanged, 2)\n"
     assert _states(repo) == {name: "ok"}
     repo.rules({name: [repo.public, second]})
     assert _states(repo) == {name: "ok"}
@@ -186,6 +284,7 @@ def test_doctor_json_catches_empty_recipients_git_config_and_bad_backup(repo: Re
         "invalid_recipient": "recipients/broken.txt",
         "invalid_backup": None,
         "optional_op": None,
+        "no_lockfile": None,
     }
     backup.unlink()
     broken.unlink()
@@ -220,6 +319,19 @@ def test_doctor_checks_effective_diff_attributes_for_each_rule(repo: Repo) -> No
     ]
     (nested / ".gitattributes").write_text("*.age diff=age\n")
     envelope(repo.cli("doctor", "--json", cwd=nested), "doctor", 0)
+
+
+def test_doctor_warns_when_lockfile_is_absent(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    before = repo.cli("doctor", "--json")
+    envelope(before, "doctor", 0)
+    assert "no_lockfile" in {w["code"] for w in json.loads(before.stdout)["warnings"]}
+    envelope(repo.cli("set", "a", "--write-lock", "--json", "--stdin", data=b"fixture"), "set", 0)
+    after = repo.cli("doctor", "--json")
+    envelope(after, "doctor", 0)
+    assert "no_lockfile" not in {w["code"] for w in json.loads(after.stdout)["warnings"]}
 
 
 def test_color_follows_tty_and_no_color(repo: Repo) -> None:
@@ -315,7 +427,7 @@ def test_doctor_ssh_1password_warning_is_nonfatal(
     tools = cast("dict[str, bool]", envelope(result, "doctor", 0)["tools"])
     assert tools["op"] is op_installed
     warnings = [w["code"] for w in json.loads(result.stdout)["warnings"]]
-    assert warnings == ([warning] if warning else [])
+    assert warnings == [*([warning] if warning else []), "no_lockfile"]
     text = repo.cli("doctor", *flags)
     assert text.returncode == 0, text.stderr
     if warning == "op_skipped_ssh":
@@ -325,5 +437,5 @@ def test_doctor_ssh_1password_warning_is_nonfatal(
         assert b"not installed" in text.stderr
         assert b"SSH session" not in text.stderr
     else:
-        assert text.stderr == b""
+        assert b"1Password" not in text.stderr
     assert not calls.exists()

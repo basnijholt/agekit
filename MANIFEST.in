@@ -3,3 +3,4 @@ include assets/logo.svg
 include scripts/agesecrets
 recursive-include docs *.md *.svg
 recursive-include tests *.py
+include tests/data/tagged-pq.txt

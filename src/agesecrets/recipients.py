@@ -9,6 +9,13 @@ from dataclasses import dataclass
 _BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _GENERATORS = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
 _SSH_TYPES = {"ssh-ed25519", "ssh-rsa"}
+_NATIVE = {
+    "age": (32, "X25519"),
+    "age1pq": (1216, "mlkem768x25519"),
+    "age1tagpq": (1249, "mlkem768p256tag"),
+    "age1tag": (33, "p256tag"),
+}
+PQ_KINDS = frozenset({"mlkem768x25519", "mlkem768p256tag"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,12 +86,11 @@ def parse_recipient(text: str) -> Recipient:
         if not sep or not re.fullmatch(r"age(?:1[a-z0-9+-]+)?", hrp):
             raise ValueError
         length = _bech32_length(hrp, payload)
-        if hrp == "age" and length == 32:
-            return Recipient(text.lower(), "X25519")
-        if hrp == "age1pq" and length == 1216:
-            return Recipient(text.lower(), "mlkem768x25519")
-        if hrp not in {"age", "age1pq"}:
+        if hrp not in _NATIVE:
             return Recipient(text.lower(), "plugin")
+        expected, kind = _NATIVE[hrp]
+        if length == expected:
+            return Recipient(text.lower(), kind)
     except (ValueError, struct.error):
         pass
     raise ValueError("Invalid age recipient.")

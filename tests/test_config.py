@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -34,14 +35,16 @@ def test_rules_discovery_precedence_and_launcher_outside_checkout(repo: Repo) ->
     config.write_text('rules = "secrets.nix"\n')
     assert _reported_name(repo, "status", cwd=nested) == "root.age"
     repo.paths["RULES"] = "../agenix-rules.nix"
-    assert _reported_name(repo, "status", cwd=nested) == "ancestor.age"
-    repo.paths["AGENIX_RULES"] = str(root_secrets)
     assert _reported_name(repo, "status", cwd=nested) == "root.age"
-    assert (
-        _reported_name(repo, "--rules", "../agenix-rules.nix", "status", cwd=nested)
-        == "ancestor.age"
-    )
-    del repo.paths["AGENIX_RULES"], repo.paths["RULES"]
+    repo.user_config('rules = "one/agenix-rules.nix"\n')
+    assert _reported_name(repo, "status", cwd=nested) == "ancestor.age"
+    repo.paths["AGESECRETS_RULES"] = str(root_secrets)
+    assert _reported_name(repo, "status", cwd=nested) == "root.age"
+    repo.paths["AGENIX_RULES"] = "../agenix-rules.nix"
+    assert _reported_name(repo, "status", cwd=nested) == "ancestor.age"
+    assert _reported_name(repo, "--rules", str(root_secrets), "status", cwd=nested) == "root.age"
+    del repo.paths["AGENIX_RULES"], repo.paths["AGESECRETS_RULES"], repo.paths["RULES"]
+    repo.user_config("")
     config.unlink()
     (nested.parent / "agenix-rules.nix").unlink()
     assert _reported_name(repo, "status", cwd=nested) == "root.age"
@@ -75,6 +78,44 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])""",
     envelope(repo.cli("status", "--json"), "status", 0)
     (bin_dir / "nix").unlink()
     envelope(repo.cli("status", "--json"), "status", 5)
+
+
+@pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
+def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
+    bin_dir = repo.sandbox / "bin"
+    if not (bin_dir / evaluator).exists():
+        pytest.skip(f"{evaluator} is not installed")
+    if evaluator == "nix":
+        (bin_dir / "nix-instantiate").unlink(missing_ok=True)
+    policy = repo.root / "policy"
+    recipients = policy / "recipients"
+    recipients.mkdir(parents=True)
+    (recipients / "public.txt").write_text(repo.public)
+    (policy / "inventory.nix").write_text("builtins.readFile ./recipients/public.txt")
+    outside = repo.root / "outside.txt"
+    outside.write_text(repo.public)  # Harmless canary; reading it would produce a valid rule.
+    (policy / "link.txt").symlink_to(outside)
+    repo.paths["NIX_PATH"] = f"outside={repo.root}"
+    rules = policy / "secrets.nix"
+    rules.write_text('{ "a.age".publicKeys = [ (import ./inventory.nix) ]; }')
+    opts = ("status", "--rules", str(rules), "--json")
+    assert envelope(repo.cli(*opts), "status", 0)["files"] == [
+        {"name": "a.age", "status": "missing", "reason": None}
+    ]
+    for expression in (
+        "builtins.readFile ../outside.txt",
+        "builtins.readFile ./link.txt",
+        "builtins.readFile <outside/outside.txt>",
+        'builtins.fetchurl "https://agesecrets-fixture.invalid/public.txt"',
+        (
+            'import (builtins.derivation { name = "fixture"; system = builtins.currentSystem; '
+            'builder = "/nonexistent-fixture-builder"; })'
+        ),
+    ):
+        rules.write_text(f'{{ "a.age".publicKeys = [ ({expression}) ]; }}')
+        result = repo.cli(*opts)
+        envelope(result, "status", 2)
+        assert json.loads(result.stdout)["error"]["code"] == "rules_eval", expression
 
 
 @pytest.mark.parametrize(
@@ -115,6 +156,102 @@ def test_explicit_toml_personal_key_and_environment_identity(repo: Repo) -> None
     envelope(repo.cli("check", "--identity", str(repo.key), "--json"), "check", 0)
     assert other.is_file()
     assert repo.key.is_file()
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'identity = "identity.key"',
+        "op_over_ssh = true",
+        "skip_empty_recipients = false",
+        "require_pq = false",
+    ],
+)
+def test_repo_config_cannot_set_user_only_settings(nix_free_repo: Repo, setting: str) -> None:
+    repo = nix_free_repo
+    (repo.root / ".agesecrets.toml").write_text(setting)
+    result = repo.cli("status", "--identity", str(repo.key), "--json")
+    envelope(result, "status", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "config"
+
+
+@pytest.mark.parametrize("path", ["../outside.nix", "/absolute.nix", "link.toml"])
+def test_repo_config_requires_safe_rules_paths(nix_free_repo: Repo, path: str) -> None:
+    repo = nix_free_repo
+    (repo.root / "secrets.toml").write_text("[files]\n")
+    (repo.root / "link.toml").symlink_to("secrets.toml")
+    (repo.root / ".agesecrets.toml").write_text(f"rules = {json.dumps(path)}\n")
+    result = repo.cli("status", "--json")
+    envelope(result, "status", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "unsafe_path"
+
+
+@pytest.mark.parametrize("xdg", [None, "absolute", "relative"])
+def test_user_config_accepts_identity_and_skip_empty_recipients(
+    repo: Repo, xdg: str | None
+) -> None:
+    if xdg is not None:
+        repo.paths["XDG_CONFIG_HOME"] = str(repo.sandbox / "config") if xdg == "absolute" else xdg
+    repo.user_config(f"identity = {json.dumps(str(repo.key))}\nskip_empty_recipients = true\n")
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"fixture")
+    envelope(repo.cli("check", "--json", "--no-input"), "check", 0)
+    other, _ = repo.generate("other")
+    repo.paths["AGESECRETS_IDENTITY"] = str(other)
+    envelope(repo.cli("check", "--json", "--no-input"), "check", 4)
+    envelope(repo.cli("check", "--json", "--identity", str(repo.key)), "check", 0)
+    repo.rules({"a.age": [repo.public, ""]})
+    opts = ("set", "a", "--stdin", "--json", "--dry-run")
+    envelope(repo.cli(*opts, data=b"fixture"), "set", 0)
+    repo.paths["AGESECRETS_SKIP_EMPTY_RECIPIENTS"] = "false"
+    envelope(repo.cli(*opts, data=b"fixture"), "set", 3)
+    envelope(repo.cli(*opts, "--skip-empty-recipients", data=b"fixture"), "set", 0)
+
+
+@pytest.mark.parametrize("source", ["cli", "env", "user", "repo"])
+def test_option_like_op_document_is_rejected(nix_free_repo: Repo, source: str) -> None:
+    repo = nix_free_repo
+    args: tuple[str, ...] = ()
+    config = 'op_document = "--fixture"\n'
+    if source == "cli":
+        args = ("--op-document=--fixture",)
+    elif source == "env":
+        repo.paths["AGESECRETS_OP_DOCUMENT"] = "--fixture"
+    elif source == "user":
+        repo.user_config(config)
+    else:
+        (repo.root / ".agesecrets.toml").write_text(config)
+    result = repo.cli("status", "--json", *args)
+    envelope(result, "status", 2)
+    assert json.loads(result.stdout)["error"]["code"] == "config"
+
+
+def test_op_get_passes_document_after_end_of_options(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    repo.encrypt("a.age", b"fixture")
+    (repo.root / ".agesecrets.toml").write_text('op_document = "Repo document"\n')
+    repo.user_config('op_document = "User document"\n')
+    for document, args in (
+        ("User document", ()),
+        ("Env document", ()),
+        ("CLI document", ("--op-document", "CLI document")),
+    ):
+        calls = repo.fake_op(document=document)
+        if document == "Env document":
+            repo.paths["AGESECRETS_OP_DOCUMENT"] = document
+        envelope(repo.cli("check", "--json", *args), "check", 0)
+        assert calls.read_bytes() == b"get\n"
+        calls.unlink()
+
+
+def test_release_actions_are_pinned_to_full_shas() -> None:
+    root = Path(__file__).resolve().parents[1]
+    release = root / ".github/workflows/release.yml"
+    if not release.exists() and not (root / ".git").exists():
+        pytest.skip("the release workflow is not included in the source distribution")
+    actions = re.findall(r"\buses:\s*(\S+)", release.read_text())
+    assert actions
+    assert all(re.fullmatch(r"[^@]+@[a-f0-9]{40}", action) for action in actions)
 
 
 def test_repo_override_targets_rules_not_the_callers_files(repo: Repo) -> None:

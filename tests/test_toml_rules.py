@@ -22,7 +22,7 @@ from pathlib import Path
 from agesecrets.config import RepoConfig
 from agesecrets.rules import evaluate_rules
 root = Path.cwd()
-toml, nix = (evaluate_rules(RepoConfig(root, root, root / name))
+toml, nix = (evaluate_rules(RepoConfig(root, root, root / name, require_pq=False))
              for name in ('policy.TOML', 'policy.rules'))
 assert toml == nix
 """
@@ -168,7 +168,7 @@ def test_toml_discovery_respects_explicit_and_nix_precedence(nix_free_repo: Repo
     assert json.loads(missing.stdout)["error"]["code"] == "missing_rules"
 
 
-@pytest.mark.parametrize("selection", ["discovery", "cli", "config", "environment"])
+@pytest.mark.parametrize("selection", ["discovery", "cli", "user", "environment"])
 def test_symlinked_toml_rules_use_selected_path(nix_free_repo: Repo, selection: str) -> None:
     repo = nix_free_repo
     policies = repo.root / "policies"
@@ -183,10 +183,10 @@ def test_symlinked_toml_rules_use_selected_path(nix_free_repo: Repo, selection: 
     args: tuple[str, ...] = ()
     if selection == "cli":
         args = ("--rules", "secrets.toml")
-    elif selection == "config":
-        (repo.root / ".agesecrets.toml").write_text('rules = "secrets.toml"\n')
+    elif selection == "user":
+        repo.user_config('rules = "secrets.toml"\n')
     elif selection == "environment":
-        repo.paths["RULES"] = "secrets.toml"
+        repo.paths["AGESECRETS_RULES"] = "secrets.toml"
     plaintext = b"symlinked policy fixture"
     result = repo.cli("set", "a", "--stdin", "--write-lock", "--json", *args, data=plaintext)
     envelope(result, "set", 0)
@@ -283,7 +283,11 @@ def test_doctor_skips_nix_only_when_not_needed(
         "nix": False,
         "op": False,
     }
-    assert [w["code"] for w in json.loads(result.stdout)["warnings"]] == [finding, "optional_op"]
+    assert [w["code"] for w in json.loads(result.stdout)["warnings"]] == [
+        finding,
+        "optional_op",
+        *(["no_lockfile"] if kind == "nix" else []),
+    ]
 
 
 @pytest.mark.parametrize(

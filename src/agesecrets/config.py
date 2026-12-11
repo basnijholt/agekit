@@ -12,6 +12,8 @@ from .errors import AgesecretsError, ExitCode
 if TYPE_CHECKING:
     from argparse import Namespace
 
+_USER_ONLY = {"identity", "op_over_ssh", "skip_empty_recipients", "require_pq"}
+
 
 @dataclass(frozen=True, slots=True)
 class RepoConfig:
@@ -31,6 +33,7 @@ class RepoConfig:
     no_input: bool = False
     write_lock: bool = False
     skip_empty_recipients: bool = False
+    require_pq: bool = True
     rules_source: Path | None = None  # Explicit filename before resolving symlinks.
 
     @property
@@ -75,23 +78,6 @@ def _git_root(start: Path) -> Path | None:
 def is_toml_rules(path: Path | None) -> bool:
     """Identify TOML rules by their file extension."""
     return path is not None and path.suffix.lower() == ".toml"
-
-
-def _rules_paths(
-    start: Path, root: Path, override: object, configured: object
-) -> tuple[Path | None, Path | None]:
-    """Select a rules file and retain the explicit path for format detection."""
-    explicit = _text(override)
-    if explicit is not None:
-        source = start / explicit
-    elif (configured_path := _text(configured)) is not None:
-        source = root / configured_path
-    else:
-        return _discover_rules(start, root), None
-    if is_toml_rules(source):
-        # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
-        return source.parent.resolve() / source.name, source
-    return source.resolve(), source
 
 
 def _discover_rules(start: Path, root: Path) -> Path | None:
@@ -145,23 +131,62 @@ def _boolean(value: object) -> bool:
     raise AgesecretsError("config", "Expected a boolean setting.", ExitCode.USAGE)
 
 
+def _read_settings(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as stream:
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError, RecursionError):
+        raise AgesecretsError("config", "Cannot read agesecrets config.", ExitCode.USAGE) from None
+
+
+def _user_settings() -> dict[str, object]:
+    config_home = Path(os.getenv("XDG_CONFIG_HOME") or ".")
+    if not config_home.is_absolute():
+        config_home = Path.home() / ".config"
+    return _read_settings(config_home / "agesecrets/config.toml")
+
+
+def _rules_paths(
+    start: Path, root: Path, override: object, user: object, repo: object
+) -> tuple[Path | None, Path | None]:
+    """Select a rules file and retain the explicit path for format detection."""
+    relative = _text(repo)
+    source = safe_path(root, relative) if relative is not None else None
+    if (explicit := _text(override)) is not None:
+        source = start / explicit
+    elif (configured := _text(user)) is not None:
+        source = root / configured
+    if source is None:
+        return _discover_rules(start, root), None
+    if is_toml_rules(source):
+        # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
+        return source.parent.resolve() / source.name, source
+    return source.resolve(), source
+
+
 def load_config(args: "Namespace") -> RepoConfig:
-    """Apply CLI, environment, TOML, and discovery in that order."""
+    """Apply CLI, environment, user config, repo config, then discovery and defaults."""
     start = Path(
         getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd()
     ).resolve()
     if not start.is_dir():
         raise AgesecretsError("config", "Repository directory does not exist.", ExitCode.USAGE)
     root = _git_root(start) or start
-    settings = safe_path(root, ".agesecrets.toml")
-    try:
-        raw = tomllib.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
-    except (ValueError, OSError):
-        raise AgesecretsError("config", "Cannot read .agesecrets.toml.", ExitCode.USAGE) from None
+    repo = _read_settings(safe_path(root, ".agesecrets.toml"))
+    if _USER_ONLY & repo.keys():
+        raise AgesecretsError(
+            "config",
+            "Set identity, op_over_ssh, skip_empty_recipients, and require_pq outside repo config.",
+            ExitCode.USAGE,
+        )
+    user = _user_settings()
+    settings = repo | user
 
     def option(key: str, *, default: object = None) -> object:
         value = os.getenv(f"AGESECRETS_{key.upper()}")
-        return getattr(args, key, raw.get(key, default) if value is None else value)
+        return getattr(args, key, settings.get(key, default) if value is None else value)
 
     def personal_path(key: str, fallback: Path | None) -> Path | None:
         value = _text(option(key))
@@ -181,17 +206,18 @@ def load_config(args: "Namespace") -> RepoConfig:
     name, recipient, locked = _personal(root, _text(option("name")))
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise AgesecretsError("config", "Invalid personal key name.", ExitCode.USAGE)
-    cli_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
-    identity = _text(cli_identity if cli_identity is not None else raw.get("identity"))
+    explicit_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
+    identity = _text(explicit_identity or user.get("identity"))
     rules, rules_source = _rules_paths(
         start,
         root,
-        getattr(args, "rules", None)
-        or os.getenv("AGENIX_RULES")
-        or os.getenv("RULES")
-        or os.getenv("AGESECRETS_RULES"),
-        raw.get("rules"),
+        getattr(args, "rules", None) or os.getenv("AGENIX_RULES") or os.getenv("AGESECRETS_RULES"),
+        user.get("rules"),
+        repo.get("rules"),
     )
+    document = _text(option("op_document", default="age-pq-key")) or "age-pq-key"
+    if document.startswith("-"):
+        raise AgesecretsError("config", "op_document cannot start with '-'.", ExitCode.USAGE)
     return RepoConfig(
         start=start,
         root=root,
@@ -199,11 +225,11 @@ def load_config(args: "Namespace") -> RepoConfig:
         rules_source=rules_source,
         recipient=personal_path("recipient", recipient),
         locked_key=personal_path("locked_key", locked),
-        identity=((start if cli_identity is not None else root) / identity).resolve()
+        identity=((start if explicit_identity is not None else root) / identity).resolve()
         if identity
         else None,
         name=name,
-        op_document=_text(option("op_document", default="age-pq-key")) or "age-pq-key",
+        op_document=document,
         op_timeout=timeout,
         op_over_ssh=_boolean(option("op_over_ssh", default=False)),
         no_op=_boolean(option("no_op", default=False)),
@@ -211,4 +237,5 @@ def load_config(args: "Namespace") -> RepoConfig:
         write_lock=_boolean(option("write_lock", default=False))
         or _boolean(option("lockfile", default=False)),
         skip_empty_recipients=_boolean(option("skip_empty_recipients", default=False)),
+        require_pq=_boolean(option("require_pq", default=True)),
     )

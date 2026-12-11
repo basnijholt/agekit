@@ -3,7 +3,7 @@
 import os
 import stat
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,6 +41,22 @@ def require_regular_target(path: Path) -> None:
         raise AgesecretsError("unsafe_target", "Target must be a regular file.", ExitCode.USAGE)
 
 
+def require_private_identity(path: Path) -> None:
+    """Reject plaintext identities that are not owner-only regular files."""
+    try:
+        info = path.stat()
+    except OSError:
+        raise AgesecretsError(
+            "missing_identity", "Identity file does not exist.", ExitCode.AUTH
+        ) from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise AgesecretsError(
+            "identity_permissions",
+            "Plaintext identity must be an owner-only regular file.",
+            ExitCode.AUTH,
+        )
+
+
 def check_target_conflicts(paths: "Iterable[Path]") -> None:
     """Reject batches that would need a target to be both a file and a directory."""
     targets = {path.resolve() for path in paths}
@@ -58,6 +74,7 @@ def write_new_file(path: Path, data: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".agesecrets-") as stream:
         stream.write(data)
         stream.flush()
+        os.fsync(stream.fileno())
         os.link(stream.name, path)
 
 
@@ -67,6 +84,9 @@ def replace_files(files: "Mapping[Path, bytes]") -> None:
     staged: dict[Path, Path] = {}
     for path in files:
         require_regular_target(path)
+    mask = os.umask(0o777)
+    os.umask(mask)
+    mode = 0o666 & ~mask
     try:
         for path, data in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,8 +95,18 @@ def replace_files(files: "Mapping[Path, bytes]") -> None:
             ) as stream:
                 staged[path] = Path(stream.name)
                 stream.write(data)
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+                os.fsync(stream.fileno())
         for path, temp in staged.items():
             temp.replace(path)
+        for directory in {path.parent for path in staged}:
+            with suppress(OSError):
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
     finally:
         for temp in staged.values():
             temp.unlink(missing_ok=True)

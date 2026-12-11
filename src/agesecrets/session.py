@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Self
 
 from . import age
 from .errors import AgesecretsError, ExitCode
-from .files import private_file
+from .files import private_file, require_private_identity
 from .recipients import parse_recipient
 
 if TYPE_CHECKING:
@@ -78,7 +78,7 @@ def op_enabled(config: RepoConfig) -> bool:
 
 def _from_op(document: str, timeout: float) -> bytes | None:
     with subprocess.Popen(  # noqa: S603
-        ["op", "document", "get", document],  # noqa: S607
+        ["op", "document", "get", "--", document],  # noqa: S607
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -119,7 +119,7 @@ class KeySession:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        """Remove only identities owned by this session and restore signal handlers."""
+        """Remove session-owned temporary files and restore signal handlers."""
         self._cleanup()
 
     def _cleanup(self) -> None:
@@ -133,12 +133,16 @@ class KeySession:
                 signal.signal(sig, handler)
             self._handlers.clear()
 
-    def _destination(self) -> Path:
+    def _directory(self) -> Path:
         if self._temp is None:
             self._temp = tempfile.TemporaryDirectory(
                 prefix=f"{_PREFIX}{os.getpid()}-", dir=self._root
             )
-        return Path(self._temp.name) / "key"
+        return Path(self._temp.name)
+
+    def temp_dir(self, prefix: str) -> tempfile.TemporaryDirectory[str]:
+        """Create a private work directory inside this session's reaped directory."""
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=self._directory())
 
     def _verify(self, path: Path) -> None:
         recipient_file = self._config.recipient
@@ -166,7 +170,7 @@ class KeySession:
                 "missing_identity", "Encrypted identity file does not exist.", ExitCode.AUTH
             )
         age.require_age()
-        dest = self._destination()
+        dest = self._directory() / "key"
         age.decrypt_passphrase_file(path, dest, no_input=self._config.no_input)
         return dest
 
@@ -176,18 +180,7 @@ class KeySession:
             path = config.identity
             if path.suffix == ".age":
                 return self._unlock_file(path)
-            try:
-                info = path.stat()
-            except OSError:
-                raise AgesecretsError(
-                    "missing_identity", "Identity file does not exist.", ExitCode.AUTH
-                ) from None
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise AgesecretsError(
-                    "identity_permissions",
-                    "Plaintext identity must be an owner-only regular file.",
-                    ExitCode.AUTH,
-                )
+            require_private_identity(path)
             age.require_age()
             return path
         if op_enabled(config):
@@ -197,7 +190,7 @@ class KeySession:
                 data = None
             if data is not None:
                 age.require_age()
-                dest = self._destination()
+                dest = self._directory() / "key"
                 with private_file(dest) as stream:
                     stream.write(data)
                 return dest

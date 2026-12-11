@@ -24,6 +24,8 @@ _FLAGS = {
     "--op-over-ssh",
     "--write-lock",
     "--skip-empty-recipients",
+    "--require-pq",
+    "--no-require-pq",
     "--help",
     "-h",
 }
@@ -63,6 +65,20 @@ def _globals() -> _Parser:
         ("--skip-empty-recipients", "skip blank recipient entries on writes"),
     ):
         parser.add_argument(flag, action="store_true", help=help_text)
+    parser.add_argument(
+        "--require-pq",
+        action="store_true",
+        dest="require_pq",
+        default=argparse.SUPPRESS,
+        help="require PQ recipients (default)",
+    )
+    parser.add_argument(
+        "--no-require-pq",
+        action="store_false",
+        dest="require_pq",
+        default=argparse.SUPPRESS,
+        help="allow classical-only rules",
+    )
     return parser
 
 
@@ -189,7 +205,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub(
         "git",
-        "Run Git with a session-local decrypted diff driver.",
+        "Run Git; enable decrypted text conversion only for diff, log, show, blame, and grep.",
         "agesecrets git log -p -- secrets/app.age",
     )
     sub(

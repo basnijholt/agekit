@@ -10,7 +10,9 @@ agesecrets is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositor
 - Use `--no-input` in agents. For a read, provide an authorized owner-only `--identity`; do not discover or read anyone's real keys, key backups, or 1Password contents as part of testing.
 - Only `decrypt --stdout`, `decrypt -o FILE`, explicit decrypted Git commands, interactive `edit`, and a trusted child process are intended plaintext sinks. Do not send their output to chat, a log collector, or an artifact.
 - Never enable `diff.age.cachetextconv`, persist a textconv configuration, or create Git notes containing plaintext. Do not add plaintext hashes to manifests.
-- Treat Nix rules, Git configuration, tools in `PATH`, editors, and commands run via `exec`/`shell` as trusted code. Do not run agesecrets against an untrusted checkout.
+- Nix evaluation is read-only and restricted to the rules directory for local paths, with outside URI fetching and IFD disabled. Still treat rules, Git configuration, tools in `PATH`, editors, and commands run via `exec`/`shell` as trusted. Do not run agesecrets against an untrusted checkout.
+- Keep `identity`, `op_over_ssh`, `skip_empty_recipients`, and `require_pq` in CLI flags, environment, or user config (`~/.config/agesecrets/config.toml` or an absolute `$XDG_CONFIG_HOME`). They are rejected in `.agesecrets.toml`, where `rules` also rejects absolute paths, traversal, and symlinks. Use `--rules`, `AGENIX_RULES`, or `AGESECRETS_RULES` to override discovery, not `RULES`.
+- Require PQ recipients by default. `age1pq` and `age1tagpq` can coexist in the same rule; use `--no-require-pq` only for deliberately classical-only rules. `doctor` warns about a missing lockfile; use tracked recipient changes from `rekey` to verify same-count rotations.
 - Verify with disposable repos and keys on Linux and macOS. Never edit secret infrastructure or push from implementation or tests.
 
 ## Invariants enforced by tests
@@ -40,7 +42,7 @@ agesecrets is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositor
 | Wrong passphrase or mismatched 1Password key fails closed with no changes, fallback, or leaked temp key. | [`test_wrong_passphrase_and_op_fingerprint_fail_without_changes`](tests/test_sessions.py#L143) |
 | Interrupting a passphrase prompt during init or unlock restores terminal echo and leaves no temporary keys. | [`test_passphrase_interruption_restores_terminal_echo`](tests/test_lifecycle.py#L30) |
 | No-input and missing TTY fail promptly before starting age for a passphrase; no-input never launches 1Password. | [`test_no_input_and_no_tty_fail_before_spawning_age_or_op`](tests/test_sessions.py#L166) |
-| SSH connections default to one passphrase prompt instead of 1Password; overrides follow CLI > environment > TOML, and `--no-op` still wins. | [`test_exec_1password_defaults_to_local_only`](tests/test_sessions.py#L343), [`test_exec_ssh_1password_override_precedence`](tests/test_sessions.py#L366) |
+| SSH connections default to one passphrase prompt instead of 1Password; overrides follow CLI > environment > user config, and `--no-op` still wins. | [`test_exec_1password_defaults_to_local_only`, `test_exec_ssh_1password_override_precedence`](tests/test_sessions.py) |
 | Init skips 1Password over SSH unless explicitly allowed. | [`test_init_ssh_1password_policy`](tests/test_sessions.py#L390) |
 | A timed-out op child process group is killed before falling back to the passphrase. | [`test_op_timeout_kills_entire_group_and_falls_back`](tests/test_sessions.py#L191) |
 | Decrypt requires an explicit destination and preserves the caller-owned owner-only identity. | [`test_decrypt_requires_an_explicit_destination_and_preserves_identity`](tests/test_sessions.py#L222) |
@@ -59,7 +61,7 @@ agesecrets is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositor
 | Nix evaluates once; fallback happens only if the classic binary is absent. | [`test_nix_evaluates_once_and_falls_back_only_if_missing`](tests/test_config.py#L53) |
 | TOML and Nix produce identical rules, recipient findings, and opt-in blank-recipient handling. | [`test_toml_and_nix_rules_are_equivalent`](tests/test_toml_rules.py#L32) |
 | Explicit TOML rules override Nix; TOML discovery is a local/root fallback only. | [`test_toml_discovery_respects_explicit_and_nix_precedence`](tests/test_toml_rules.py#L129) |
-| A symlinked TOML rule uses the selected filename and its directory in all selection modes; Nix path resolution is unchanged. | [`test_symlinked_toml_rules_use_selected_path`](tests/test_toml_rules.py#L172), [`test_explicit_nix_symlink_keeps_resolved_rule_paths`](tests/test_toml_rules.py#L207) |
+| A symlinked TOML rule uses the selected filename and its directory except when repository config rejects the symlink. Explicit Nix paths remain resolved. | [`test_symlinked_toml_rules_use_selected_path`, `test_explicit_nix_symlink_keeps_resolved_rule_paths`](tests/test_toml_rules.py), [`test_repo_config_requires_safe_rules_paths`](tests/test_config.py) |
 | TOML supports writes, lockfile checks, rekey, decrypt, and Git diagnostics without Nix. Doctor requires Nix only for an existing Nix rules file. | [`test_nix_free_toml_workflow`](tests/test_toml_rules.py#L219), [`test_doctor_skips_nix_only_when_not_needed`](tests/test_toml_rules.py#L271) |
 | TOML rejects malformed documents and invalid schemas, including unused cycles, but accepts an empty files table. | [`test_toml_rejects_invalid_schema_even_in_unused_groups`](tests/test_toml_rules.py#L313), [`test_toml_empty_files_table_is_valid`](tests/test_toml_rules.py#L329), [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L355) |
 | TOML parser limits return structured errors. Large lists match Nix, and shared groups preserve duplicate findings without flattening. | [`test_toml_parse_errors_do_not_fall_back_to_nix`](tests/test_toml_rules.py#L355), [`test_large_and_repeated_recipient_lists_match_nix`](tests/test_toml_rules.py#L97), [`test_shared_toml_subtrees_are_not_flattened`](tests/test_toml_rules.py#L336) |
@@ -76,6 +78,9 @@ agesecrets is a zero-runtime-dependency Python 3.11+ tool for PQ-first repositor
 | Armor accepts bounded leading whitespace, consistent with age. | [`test_armored_header_accepts_bounded_leading_whitespace_like_age`](tests/test_checks.py#L235) |
 | Strict inspection excludes the configured backup; doctor inspects the configured recipient. | [`test_inspection_uses_configured_personal_paths`](tests/test_checks.py#L251) |
 | SSH RSA recipients below the supported size fail doctor and write preflight. | [`test_undersized_rsa_recipient_fails_doctor_and_write_preflight`](tests/test_checks.py#L272) |
+| Both Nix evaluators allow local imports but refuse outside paths, symlink escapes, external fetches, and IFD. | [`test_nix_rules_are_restricted`](tests/test_config.py) |
+| Textconv imports the installed helper, not a package in the checkout; only Git `diff`, `log`, `show`, `blame`, and `grep` get a key. | [`test_textconv_imports_installed_package_not_checkout`, `test_verbose_git_commit_does_not_unlock_or_display_plaintext`](tests/test_sessions.py) |
+| Init keys and edit buffers share PID-tagged session cleanup. Other than `vi`, `vim`, and `nvim`, editors trigger a plaintext persistence warning. | [`test_edit_buffers_use_private_session_and_warn_for_custom_editor`](tests/test_writes.py), [`test_key_permissions_and_cleanup_on_success_sigint_and_sigterm`](tests/test_sessions.py) |
 
 ## Architecture
 
@@ -88,6 +93,7 @@ classDiagram
         +Path rules
         +Path identity
         +bool no_input
+        +bool require_pq
     }
     class Rule {
         +Path path
@@ -96,6 +102,7 @@ classDiagram
     }
     class KeySession {
         +identity Path
+        +temp_dir(prefix)
     }
     class AgeHeader {
         +str[] stanza_types
@@ -196,11 +203,15 @@ sequenceDiagram
     participant S as KeySession
     participant G as Git
     participant T as _textconv
-    C->>S: Verify identity once
-    C->>G: Override driver and disable cachetextconv
-    loop Each revision
-        G->>T: Ciphertext path and dedicated key variable
-        T-->>G: Plaintext or fixed fallback
+    alt diff / log / show / blame / grep
+        C->>S: Verify identity once
+        C->>G: Override driver and disable cachetextconv
+        loop Each revision
+            G->>T: Ciphertext path and dedicated key variable
+            T-->>G: Plaintext or fixed fallback
+        end
+    else Other Git commands
+        C->>G: Disable cachetextconv without unlocking
     end
     G-->>C: Child status
     C->>S: Cleanup
@@ -246,6 +257,7 @@ uv run pytest -vv --cov=agesecrets --cov-report=term-missing
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy src tests
+uv run ty check
 uv run privata --methods .
 uv build
 ```

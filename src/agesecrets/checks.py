@@ -15,7 +15,7 @@ from .gitdiff import require_git
 from .header import read_header
 from .manifest import ciphertext_digest, fingerprints, load_manifest
 from .output import CheckFinding, Result
-from .recipients import parse_recipient
+from .recipients import PQ_KINDS, parse_recipient
 from .rules import evaluate_rules, is_toml_rules, nix_command
 from .session import KeySession, op_skipped_for_ssh
 
@@ -30,8 +30,9 @@ _ISSUES = {
     "invalid_recipients": "Rule must provide a list of recipients.",
     "duplicate_recipient": "Rule repeats a recipient.",
     "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
+    "non_pq_recipient": "Rule contains a non-post-quantum recipient.",
 }
-_NATIVE = {"mlkem768x25519", "X25519", "ssh-ed25519", "ssh-rsa", "scrypt"}
+_NATIVE = PQ_KINDS | {"X25519", "p256tag", "ssh-ed25519", "ssh-rsa", "scrypt"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +44,7 @@ class FileStatus:
     reason: str | None = None
 
 
-def inspect_file(rule: "Rule", lock: "Manifest") -> FileStatus:
+def inspect_file(rule: "Rule", lock: "Manifest", *, require_pq: bool = True) -> FileStatus:
     """Classify a file by its observable shape and optional manifest entry."""
     if not rule.path.exists():
         return FileStatus(rule.name, "missing")
@@ -58,6 +59,8 @@ def inspect_file(rule: "Rule", lock: "Manifest") -> FileStatus:
     tags = Counter((r.kind, r.tag) for r in rule.recipients if r.tag is not None)
     if header.armor != rule.armor or actual != expected or Counter(header.ssh_tags) != tags:
         return FileStatus(rule.name, "stale", "shape_mismatch")
+    if require_pq and not PQ_KINDS.issuperset(header.stanza_types):
+        return FileStatus(rule.name, "stale", "non_pq_stanza")
     return _lock_status(rule, lock)
 
 
@@ -107,7 +110,7 @@ def inspect_repo(config: "RepoConfig", *, strict: bool, decrypt: bool) -> Result
     rules = evaluate_rules(config)
     lock = load_manifest(config)
     assert config.rules is not None  # noqa: S101
-    files = [inspect_file(rule, lock) for rule in rules.values()]
+    files = [inspect_file(rule, lock, require_pq=config.require_pq) for rule in rules.values()]
     files.extend(_orphans(config.rules.parent, rules, config.locked_key))
     warnings = _rule_findings(rules)
     failure = bool(warnings) or any(s.status in {"missing", "stale"} for s in files)
@@ -210,7 +213,12 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
             if not value.strip():
                 warnings.append(CheckFinding("empty_recipient", "Recipient file is empty.", name))
                 continue
-            kinds.add(parse_recipient(value).kind)
+            kind = parse_recipient(value).kind
+            kinds.add(kind)
+            if config.require_pq and kind not in PQ_KINDS:
+                warnings.append(
+                    CheckFinding("non_pq_recipient", "Recipient file is not post-quantum.", name)
+                )
         except (AgesecretsError, OSError, ValueError):
             warnings.append(
                 CheckFinding(
@@ -219,7 +227,7 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
                     name if name.isprintable() else None,
                 )
             )
-    if "mlkem768x25519" in kinds and len(kinds) > 1:
+    if kinds & PQ_KINDS and kinds - PQ_KINDS:
         warnings.append(
             CheckFinding("mixed_recipients", "Recipient files mix post-quantum and classic keys.")
         )
@@ -278,14 +286,20 @@ def doctor(config: "RepoConfig") -> Result:
                 "1Password CLI is skipped in an SSH session (use --op-over-ssh to allow).",
             )
         )
-    error = None
-    if errors:
-        exit_code = (
-            ExitCode.DEPENDENCY
-            if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
-            else ExitCode.CHECK
+    if config.rules is not None and not (config.rules.parent / "agesecrets.lock.json").exists():
+        warnings.append(
+            CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
         )
-        error = AgesecretsError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+    exit_code = (
+        ExitCode.DEPENDENCY
+        if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
+        else ExitCode.CHECK
+    )
+    error = (
+        AgesecretsError("doctor_failed", "Environment did not pass diagnostics.", exit_code)
+        if errors
+        else None
+    )
     return Result(
         {"tools": tools}, tuple(warnings), () if error else ("Environment checks passed.",), error
     )
