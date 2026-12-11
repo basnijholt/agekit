@@ -44,7 +44,7 @@ class Manifest:
 
     def entry_for(self, rule: "Rule") -> LockEntry | None:
         """Look up the canonical repository-relative ciphertext path."""
-        return self.entries.get(self._key(rule))
+        return self.entries.get(self._key(rule)) if self.active else None
 
     def updated(self, ciphertexts: "list[tuple[Rule, bytes]]") -> bytes:
         """Serialize an update from freshly staged ciphertext, never plaintext."""
@@ -86,7 +86,7 @@ def _entry(value: object) -> LockEntry:
     return LockEntry(digest, armor, tuple(sorted(recipients)))
 
 
-def manifest_path(repo_root: "Path") -> "Path":
+def _manifest_path(repo_root: "Path") -> "Path":
     """Locate the shared repository-root lockfile for all rule sets."""
     path = safe_path(repo_root, "agesecrets.lock.json")
     require_regular_target(path)
@@ -95,7 +95,7 @@ def manifest_path(repo_root: "Path") -> "Path":
 
 def load_manifest(config: "RepoConfig") -> Manifest:
     """Load an existing manifest or determine if writes must create one."""
-    path = manifest_path(config.root)
+    path = _manifest_path(config.root)
     exists = path.exists()
     active = exists or config.write_lock
     if active and config.rules is not None and not config.rules.parent.is_relative_to(config.root):

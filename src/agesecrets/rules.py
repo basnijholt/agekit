@@ -227,7 +227,7 @@ def _toml_leaves(tree: _TomlTree) -> Iterator[str]:
                 stack.append(iter(item))
 
 
-def _toml_rules(path: Path, *, require_pq: bool) -> dict[str, Rule]:
+def _toml_rules(path: Path, base: Path, *, require_pq: bool) -> dict[str, Rule]:
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
@@ -244,15 +244,15 @@ def _toml_rules(path: Path, *, require_pq: bool) -> dict[str, Rule]:
     trees: dict[str, _TomlTree] = {}
     for group in groups:
         if group not in trees:
-            _toml_tree([group], groups, trees, path.parent, cache)
+            _toml_tree([group], groups, trees, base, cache)
 
     rules = {}
     for name, value in definitions.items():
         if not isinstance(value, dict) or value.keys() - {"recipients", "armor"}:
             raise _invalid_rule("Malformed TOML file rule.")
-        tree = _toml_tree(value.get("recipients"), groups, trees, path.parent, cache)
+        tree = _toml_tree(value.get("recipients"), groups, trees, base, cache)
         rules[name] = _rule(
-            path.parent,
+            base,
             name,
             {"publicKeys": _toml_leaves(tree), "armor": value.get("armor", False)},
             require_pq=require_pq,
@@ -290,7 +290,9 @@ def nix_command() -> list[str]:
 
 
 def _nix_environment() -> dict[str, str]:
-    child = {name: value for name, value in os.environ.items() if not name.startswith("NIX_")}
+    child = {
+        name: value for name, value in os.environ.items() if not name.startswith(("NIX_", "XDG_"))
+    }
     # An explicitly empty user-config list prevents Nix from using its usual fallbacks.
     child.update(NIX_PATH="", NIX_USER_CONF_FILES="")
     # Nix-specific homes take precedence over XDG homes; block both before any fetch.
@@ -305,16 +307,24 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
         raise AgesecretsError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
+    target = rules.resolve()
+    if config.rules_source is None and not target.is_relative_to(config.root):
+        raise AgesecretsError(
+            "unsafe_path", "Discovered rules must stay inside the repository.", ExitCode.USAGE
+        )
     if is_toml_rules(config.selected_rules):
-        return _toml_rules(rules, require_pq=config.require_pq)
+        return _toml_rules(target, rules.parent, require_pq=config.require_pq)
     command = nix_command()
-    args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
+    search_path = ["-I", f"agesecrets-rules={rules.parent}"]
+    if target.parent != rules.parent:
+        search_path.extend(["-I", f"agesecrets-rules-target={target.parent}"])
+    args = ["--argstr", "rulesFile", str(target), "--expr", _EXPRESSION]
     if command[0] == "nix":
         # nix eval needs attribute selection to auto-call the function with --argstr.
         args[-1] = "{ rulesFile }: { result = (" + _EXPRESSION + ") { inherit rulesFile; }; }"
         args.append("result")
     result = subprocess.run(  # noqa: S603
-        [*command, "-I", f"agesecrets-rules={rules.parent}", *args],
+        [*command, *search_path, *args],
         cwd=rules.parent,
         env=_nix_environment(),
         capture_output=True,
@@ -330,7 +340,9 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
             raise ValueError
     except ValueError:
         raise AgesecretsError(
-            "rules_eval", "Failed to evaluate agenix rules.", ExitCode.USAGE
+            "rules_eval",
+            "Failed to evaluate agenix rules (Nix ran in restricted mode).",
+            ExitCode.USAGE,
         ) from None
     return {
         name: _rule(rules.parent, name, value, require_pq=config.require_pq)

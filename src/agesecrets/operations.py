@@ -117,7 +117,7 @@ def _stale_targets(
         status = inspect_file(rule, lock, require_pq=require_pq).status
         if status == "stale":
             stale.append(rule)
-        elif status in {"unverified", "shape_ok"}:
+        elif lock.exists and status == "unverified":
             warnings.append(
                 CheckFinding(
                     "unverified",

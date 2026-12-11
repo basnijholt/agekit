@@ -60,12 +60,24 @@ def relative_path(value: str) -> Path:
     return relative
 
 
-def safe_path(base: Path, value: str) -> Path:
-    """Resolve a relative path without traversing symlinks or parent directories."""
+def safe_path(base: Path, value: str, *, allow_in_tree_link: bool = False) -> Path:
+    """Validate a relative path, optionally allowing its final link to stay in the tree."""
     result = base
-    for part in relative_path(value).parts:
+    parts = relative_path(value).parts
+    for index, part in enumerate(parts):
         result /= part
         if result.is_symlink():
+            if allow_in_tree_link and index == len(parts) - 1:
+                try:
+                    if result.resolve().is_relative_to(base):
+                        return result
+                except (OSError, RuntimeError):
+                    pass
+                raise AgesecretsError(
+                    "unsafe_path",
+                    "Discovered rules must stay inside the repository.",
+                    ExitCode.USAGE,
+                ) from None
             raise AgesecretsError(
                 "unsafe_path", "Repository paths cannot use symlinks.", ExitCode.USAGE
             )
@@ -94,7 +106,7 @@ def _discover_rules(start: Path, root: Path) -> Path | None:
                 start / "secrets.toml",
                 root / "secrets.toml",
             )
-            if p.is_file()
+            if p.is_file() or p.is_symlink()
         ),
         None,
     )
@@ -142,11 +154,25 @@ def _read_settings(path: Path) -> dict[str, object]:
         raise AgesecretsError("config", "Cannot read agesecrets config.", ExitCode.USAGE) from None
 
 
-def _user_settings() -> dict[str, object]:
+def _user_config_path() -> Path:
     config_home = Path(os.getenv("XDG_CONFIG_HOME") or ".")
     if not config_home.is_absolute():
         config_home = Path.home() / ".config"
-    path = config_home / "agesecrets/config.toml"
+    return config_home / "agesecrets/config.toml"
+
+
+def _check_config_parents(path: Path, owners: set[int]) -> None:
+    for directory in reversed(path.parents):
+        info = directory.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in owners
+            or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
+        ):
+            raise _unsafe_user_config()
+
+
+def _user_settings(path: Path) -> dict[str, object]:
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -154,20 +180,23 @@ def _user_settings() -> dict[str, object]:
     except OSError:
         raise _unsafe_user_config() from None
     owners = {os.geteuid(), 0}
-    if not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
-        raise _unsafe_user_config()
     try:
-        for directory in reversed(path.parents):
-            info = directory.lstat()
-            if (
-                not stat.S_ISDIR(info.st_mode)
-                or info.st_uid not in owners
-                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
-            ):
-                raise _unsafe_user_config()
+        # Check each link's own directories, not just the final target's. Unix
+        # symlink mode bits aren't meaningful; validate ownership and the target mode.
+        for _ in range(40):
+            _check_config_parents(path, owners)
+            if info.st_uid not in owners:
+                break
+            if stat.S_ISLNK(info.st_mode):
+                path = path.parent / path.readlink()
+                info = path.lstat()
+                continue
+            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022:
+                return _read_settings(path)
+            break
     except OSError:
         raise _unsafe_user_config() from None
-    return _read_settings(path)
+    raise _unsafe_user_config()
 
 
 def _unsafe_user_config() -> AgesecretsError:
@@ -182,18 +211,42 @@ def _rules_paths(
     start: Path, root: Path, override: object, user: object, repo: object
 ) -> tuple[Path | None, Path | None]:
     """Select a rules file and retain the explicit path for format detection."""
-    relative = _text(repo)
-    source = safe_path(root, relative) if relative is not None else None
     if (explicit := _text(override)) is not None:
         source = start / explicit
     elif (configured := _text(user)) is not None:
         source = root / configured
-    if source is None:
-        return _discover_rules(start, root), None
+    elif (relative := _text(repo)) is not None:
+        source = safe_path(root, relative)
+    else:
+        discovered = _discover_rules(start, root)
+        if discovered is None:
+            return None, None
+        # Keep discovered ciphertexts beside the discovery path, not the symlink target.
+        return safe_path(
+            root,
+            discovered.relative_to(root).as_posix(),
+            allow_in_tree_link=True,
+        ), None
     if is_toml_rules(source):
         # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
         return source.parent.resolve() / source.name, source
     return source.resolve(), source
+
+
+def _identity_path(
+    explicit: str | None, configured: object, start: Path, user_dir: Path
+) -> Path | None:
+    value = _text(explicit if explicit is not None else configured)
+    if value is None:
+        return None
+    if explicit is not None:
+        return (start / value).resolve()
+    try:
+        return (user_dir / Path(value).expanduser()).resolve()
+    except RuntimeError:
+        raise AgesecretsError(
+            "config", "Cannot resolve user config identity.", ExitCode.USAGE
+        ) from None
 
 
 def load_config(args: "Namespace") -> RepoConfig:
@@ -211,7 +264,8 @@ def load_config(args: "Namespace") -> RepoConfig:
             "Set identity, op_over_ssh, skip_empty_recipients, and require_pq outside repo config.",
             ExitCode.USAGE,
         )
-    user = _user_settings()
+    user_path = _user_config_path()
+    user = _user_settings(user_path)
     settings = repo | user
 
     def option(key: str, *, default: object = None) -> object:
@@ -237,7 +291,6 @@ def load_config(args: "Namespace") -> RepoConfig:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise AgesecretsError("config", "Invalid personal key name.", ExitCode.USAGE)
     explicit_identity = getattr(args, "identity", None) or os.getenv("AGESECRETS_IDENTITY")
-    identity = _text(explicit_identity or user.get("identity"))
     rules, rules_source = _rules_paths(
         start,
         root,
@@ -255,9 +308,7 @@ def load_config(args: "Namespace") -> RepoConfig:
         rules_source=rules_source,
         recipient=personal_path("recipient", recipient),
         locked_key=personal_path("locked_key", locked),
-        identity=((start if explicit_identity is not None else root) / identity).resolve()
-        if identity
-        else None,
+        identity=_identity_path(explicit_identity, user.get("identity"), start, user_path.parent),
         name=name,
         op_document=document,
         op_timeout=timeout,

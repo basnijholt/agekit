@@ -157,6 +157,25 @@ def test_tagged_header_generations(repo: Repo, suffix: str, *, pq: bool) -> None
         assert _states(repo, "--no-require-pq", strict=True) == {"a.age": "shape_ok"}
 
 
+def test_internal_tag_kind_is_not_a_valid_pq_wire_stanza(repo: Repo) -> None:
+    path = repo.encrypt("a.age", b"fixture", _PQ_TAG)
+    (kind,) = read_header(path).stanza_types
+    path.write_bytes(path.read_bytes().replace(f"-> {kind} ".encode(), b"-> age1tagpq ", 1))
+    assert read_header(path).stanza_types == ("age1tagpq",)
+    repo.rules({"a.age": [_PQ_TAG]})
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    report = repo.cli("doctor", "--json")
+    envelope(report, "doctor", 3)
+    assert [(w["code"], w["file"]) for w in json.loads(report.stdout)["warnings"] if w["file"]] == [
+        ("non_pq_stanza", "a.age")
+    ]
+    status = repo.cli("status", "--strict", "--json")
+    assert envelope(status, "status", 3)["files"] == [
+        {"name": "a.age", "status": "stale", "reason": "shape_mismatch"}
+    ]
+
+
 def test_doctor_rejects_classical_ciphertext_until_rekey_migrates_it(repo: Repo) -> None:
     classical_key, classical_public = repo.generate("classical", pq=False)
     path = repo.encrypt("a.age", b"migration fixture", classical_public)
@@ -350,6 +369,17 @@ def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) 
     assert json.loads(result.stdout)["error"]["code"] == "lockfile_scope"
     assert path.read_bytes() == before
     assert not (repo.root / "agesecrets.lock.json").exists()
+    planned = repo.cli("rekey", "--dry-run", "--json", *options)
+    assert envelope(planned, "rekey", 0)["changes"] == [
+        {"file": "token.age", "before": 1, "after": 1, "added": None, "removed": None}
+    ]
+    assert path.read_bytes() == before
+    actual = repo.cli("rekey", "--identity", str(repo.key), *options)
+    assert actual.returncode == 0, actual.stderr
+    assert b"recipients: 1 -> 1, untracked" in actual.stdout
+    assert path.read_bytes() != before
+    assert repo.run("age", "-d", "-i", str(repo.key), str(path)).stdout == b"fixture"
+    assert not (repo.root / "agesecrets.lock.json").exists()
 
 
 def test_check_json_authenticates_every_file_without_printing_plaintext(repo: Repo) -> None:
@@ -431,6 +461,26 @@ def test_doctor_checks_effective_diff_attributes_for_each_rule(repo: Repo) -> No
     ]
     (nested / ".gitattributes").write_text("*.age diff=age\n")
     envelope(repo.cli("doctor", "--json", cwd=nested), "doctor", 0)
+
+
+@pytest.mark.parametrize("symlink", [False, True], ids=["invalid", "symlink"])
+def test_doctor_reports_bad_lockfile(nix_free_repo: Repo, *, symlink: bool) -> None:
+    repo = nix_free_repo
+    (repo.root / "secrets.toml").write_text("[files]\n")
+    lockfile = repo.root / "agesecrets.lock.json"
+    if symlink:
+        target = repo.sandbox / "external.json"
+        target.write_text('{"version": 1, "files": {}}')
+        lockfile.symlink_to(target)
+    else:
+        lockfile.write_text("not a lockfile")
+    result = repo.cli("doctor", "--json")
+    envelope(result, "doctor", 3)
+    payload = json.loads(result.stdout)
+    assert payload["error"]["code"] == "doctor_failed"
+    issues = {w["code"]: w["file"] for w in payload["warnings"]}
+    assert issues["unsafe_path" if symlink else "invalid_lockfile"] == lockfile.name
+    assert "no_lockfile" not in issues
 
 
 def test_doctor_warns_when_lockfile_is_absent(repo: Repo) -> None:

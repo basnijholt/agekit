@@ -120,8 +120,11 @@ def test_textconv_imports_installed_package_not_checkout(
     # Isolate the outer CLI separately so only Git's child tests inherited PYTHONPATH.
     root = repo.sandbox / "package root: with 'quotes'"
     shutil.copytree(Path(gitdiff.__file__).resolve().parent, root / "agesecrets")
+    (root / "argparse.py").write_text(
+        f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+    )
     cli = (
-        f"import sys; sys.path.insert(0, {str(root)!r}); "
+        f"import sys; sys.path.append({str(root)!r}); "
         "from agesecrets.cli import main; raise SystemExit(main())"
     )
     repo.paths["PYTHONPATH"] = pythonpath
@@ -202,10 +205,44 @@ def test_git_rejects_output_before_unlock(repo: Repo, command: tuple[str, ...], 
     assert not list(repo.runtime.iterdir())
 
 
+@pytest.mark.parametrize("command", [("log", "-S", "--"), ("show", "--format=--"), ("diff", "--")])
+def test_git_rejects_output_regardless_of_option_separator(
+    repo: Repo, command: tuple[str, ...]
+) -> None:
+    repo.rules({"a.age": [repo.public]})
+    calls = repo.fake_op()
+    report = repo.cli("git", *command, "--output=leak.txt")
+    assert report.returncode == 2
+    assert b"cannot use --output" in report.stderr
+    assert not calls.exists()
+    assert not (repo.root / "leak.txt").exists()
+    assert not list(repo.runtime.iterdir())
+
+
+def test_git_grep_accepts_output_as_search_pattern(repo: Repo) -> None:
+    repo.rules({"a.age": [repo.public]})
+    (repo.root / "note.txt").write_text("fixture mentions --output\n")
+    repo.run("git", "add", "note.txt")
+    result = repo.cli("--identity", str(repo.key), "git", "grep", "-e", "--output")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"note.txt:fixture mentions --output\n"
+
+
+@pytest.mark.parametrize("command", [("diff",), ("log", "-p", "-1")])
+def test_git_honors_explicit_color_config_when_piped(
+    revision_history: Repo, command: tuple[str, ...]
+) -> None:
+    repo = revision_history
+    args = ("--identity", str(repo.key), "git", "-c", "color.ui=always", *command)
+    result = repo.cli(*args)
+    assert result.returncode == 0, result.stderr
+    assert b"\x1b[" in result.stdout
+
+
 def test_git_global_operands_are_not_option_boundaries(revision_history: Repo) -> None:
     repo = revision_history
     opts = ("--identity", str(repo.key), "git", "--namespace", "--")
-    path = repo.root / "--output=fixture"
+    path = repo.root / "--fixture"
     path.write_text("normal file named like an option\n")
     repo.run("git", "add", "--", path.name)
     result = repo.cli(*opts, "diff", "--cached", "--", path.name)
@@ -217,9 +254,11 @@ def test_git_global_operands_are_not_option_boundaries(revision_history: Repo) -
     assert b"+working cleartext" in result.stdout
 
 
-def test_git_does_not_treat_a_potential_diff_operand_as_a_separator() -> None:
+@pytest.mark.parametrize("end", range(3, len("--output") + 1))
+def test_git_rejects_abbreviated_output_after_a_potential_operand(end: int) -> None:
+    flag = "--output"[:end]
     with pytest.raises(AgesecretsError, match="cannot use --output"):
-        gitdiff.parse_git(["--no-index", "--line-prefix", "--", "--output=fixture"], diff=True)
+        gitdiff.parse_git(["--no-index", "--line-prefix", "--", f"{flag}=fixture"], diff=True)
 
 
 def test_interactive_edit_shows_diff_with_same_unlock(revision_history: Repo) -> None:

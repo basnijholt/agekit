@@ -10,12 +10,12 @@ _BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _GENERATORS = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
 _SSH_TYPES = {"ssh-ed25519", "ssh-rsa"}
 _NATIVE = {
-    "age": (32, "X25519"),
-    "age1pq": (1216, "mlkem768x25519"),
+    "age": (32, "age1"),
+    "age1pq": (1216, "age1pq"),
     "age1tagpq": (1249, "age1tagpq"),
     "age1tag": (33, "age1tag"),
 }
-PQ_KINDS = frozenset({"mlkem768x25519", "age1tagpq"})
+PQ_KINDS = frozenset({"age1pq", "age1tagpq"})
 
 
 @dataclass(frozen=True, slots=True)

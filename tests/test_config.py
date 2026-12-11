@@ -75,7 +75,9 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])""",
     envelope(repo.cli("status", "--json"), "status", 0)
     assert calls.read_text() == "classic\n"
     repo.script("nix-instantiate", "raise SystemExit(1)")
-    envelope(repo.cli("status", "--json"), "status", 2)
+    denied = repo.cli("status", "--json")
+    envelope(denied, "status", 2)
+    assert "Nix ran in restricted mode" in json.loads(denied.stdout)["error"]["message"]
     (bin_dir / "nix-instantiate").unlink()
     envelope(repo.cli("status", "--json"), "status", 0)
     (bin_dir / "nix").unlink()
@@ -104,6 +106,7 @@ assert {{key: value for key, value in os.environ.items() if key.startswith('NIX_
 for key in ('HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS',
             'XDG_DATA_HOME', 'XDG_STATE_HOME'):
     assert os.environ[key] == os.devnull, key
+assert 'XDG_RUNTIME_DIR' not in os.environ and 'XDG_DATA_DIRS' not in os.environ
 Path({str(invocation)!r}).write_text(json.dumps(sys.argv[1:]))
 result = subprocess.run([{str(real)!r}, *sys.argv[1:]], capture_output=True, check=False)
 Path({str(diagnostics)!r}).write_bytes(result.stderr)
@@ -112,6 +115,46 @@ sys.stderr.buffer.write(result.stderr)
 raise SystemExit(result.returncode)""",
     )
     return real, diagnostics, invocation
+
+
+@pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
+def test_discovered_nix_link_can_import_target_sibling(repo: Repo, evaluator: str) -> None:
+    _, _, invocation = _capture_nix(repo, evaluator)
+    hosts = repo.root / "hosts"
+    hosts.mkdir()
+    common = repo.root / "common"
+    common.mkdir()
+    (common / "key.nix").write_text(json.dumps(repo.public))
+    (common / "secrets.nix").write_text('{ "a.age".publicKeys = [ (import ./key.nix) ]; }')
+    (hosts / "secrets.nix").symlink_to("../common/secrets.nix")
+    repo.encrypt("hosts/a.age", b"fixture")
+    result = repo.cli("status", "--json", "--strict", cwd=hosts)
+    assert envelope(result, "status", 0)["files"] == [
+        {"name": "a.age", "status": "shape_ok", "reason": "anonymous_recipients"}
+    ]
+    argv = json.loads(invocation.read_text())
+    assert f"agesecrets-rules={hosts}" in argv
+    assert f"agesecrets-rules-target={common}" in argv
+
+
+@pytest.mark.parametrize("extension", ["nix", "toml"])
+def test_discovered_link_cannot_select_external_rules(repo: Repo, extension: str) -> None:
+    external = repo.sandbox / "outside"
+    external.mkdir()
+    name = f"secrets.{extension}"
+    target = external / name
+    if extension == "nix":
+        repo.rules({"a.age": [repo.public]}, path=target)
+    else:
+        target.write_text("[files]\n")
+    link = repo.root / name
+    link.symlink_to(Path("../outside") / name)
+    result = repo.cli("status", "--json")
+    envelope(result, "status", 2)
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "unsafe_path"
+    assert "inside the repository" in error["message"]
+    envelope(repo.cli("status", "--rules", str(link), "--json"), "status", 0)
 
 
 @pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
@@ -152,6 +195,7 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
         NIX_CONFIG_HOME=str(config_home),
         NIX_TEST_SENTINEL="fixture",
         XDG_CONFIG_DIRS=str(config_dirs),
+        XDG_DATA_DIRS=str(repo.sandbox / "xdg-data-dirs"),
     )
     rules = policy / "secrets.nix"
     rules.write_text('{ "a.age".publicKeys = [ (import ./inventory.nix) ]; }')
@@ -325,6 +369,42 @@ def test_repo_config_requires_safe_rules_paths(nix_free_repo: Repo, path: str) -
     )
 
 
+@pytest.mark.parametrize("source", ["cli", "AGESECRETS_RULES", "AGENIX_RULES", "user"])
+def test_overridden_repo_rules_path_is_not_validated(nix_free_repo: Repo, source: str) -> None:
+    repo = nix_free_repo
+    (repo.root / ".agesecrets.toml").write_text('rules = "../unsafe.toml"\n')
+    (repo.root / "selected.toml").write_text("[files]\n")
+    args: tuple[str, ...] = ()
+    if source == "cli":
+        args = ("--rules", "selected.toml")
+    elif source == "user":
+        repo.user_config('rules = "selected.toml"\n')
+    else:
+        repo.paths[source] = "selected.toml"
+    envelope(repo.cli("status", "--json", *args), "status", 0)
+
+
+@pytest.mark.parametrize("style", ["relative", "tilde"])
+def test_user_config_identity_uses_user_paths(nix_free_repo: Repo, style: str) -> None:
+    repo = nix_free_repo
+    (repo.root / "secrets.toml").write_text(
+        f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
+    repo.encrypt("a.age", b"fixture")
+    home = Path(repo.paths["HOME"])
+    identity_dir = home if style == "tilde" else home / ".config/agesecrets"
+    identity_dir.mkdir(parents=True, exist_ok=True)
+    sample = "user-fixture.key"
+    key = identity_dir / sample
+    key.write_bytes(repo.key.read_bytes())
+    key.chmod(0o600)
+    relative = f"~/{sample}" if style == "tilde" else sample
+    repo.user_config(f"identity = {json.dumps(relative)}\n")
+    wrong, _ = repo.generate("repo-decoy")
+    (repo.root / sample).write_bytes(wrong.read_bytes())
+    envelope(repo.cli("check", "--json", "--no-input"), "check", 0)
+
+
 @pytest.mark.parametrize("xdg", [None, "absolute", "relative"])
 def test_user_config_accepts_identity_and_skip_empty_recipients(
     repo: Repo, xdg: str | None
@@ -361,18 +441,38 @@ def test_user_config_rejects_writable_paths(nix_free_repo: Repo, mode: int, loca
     assert json.loads(result.stdout)["error"]["code"] == "config"
 
 
-@pytest.mark.parametrize("location", ["file", "directory"])
-def test_user_config_rejects_symlinks(nix_free_repo: Repo, location: str) -> None:
+@pytest.mark.parametrize(
+    "target", ["trusted", "writable-file", "writable-directory", "link-parent"]
+)
+def test_user_config_checks_symlink_chains(nix_free_repo: Repo, target: str) -> None:
     repo = nix_free_repo
     (repo.root / "secrets.toml").write_text("[files]\n")
-    repo.user_config("require_pq = false\n")
+    repo.user_config('rules = "selected.toml"\n')
+    (repo.root / "selected.toml").write_text(
+        f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
     config = Path(repo.paths["HOME"]) / ".config/agesecrets/config.toml"
-    link = config if location == "file" else config.parent
-    target = link.rename(link.with_suffix(".real"))
-    link.symlink_to(target, target_is_directory=location == "directory")
+    if target == "link-parent":
+        directory = config.parent.rename(config.parent.with_suffix(".real"))
+        config.parent.symlink_to(directory, target_is_directory=True)
+    else:
+        config_dir = repo.sandbox / "immutable-config"
+        config_dir.mkdir()
+        actual = config.rename(config_dir / "actual.toml")
+        actual.chmod(0o664 if target == "writable-file" else 0o644)
+        if target == "writable-directory":
+            config_dir.chmod(0o777)
+        alias = config_dir / "selected.toml"
+        alias.symlink_to(actual.name)
+        config.symlink_to(alias)
     result = repo.cli("status", "--json")
-    envelope(result, "status", 2)
-    assert json.loads(result.stdout)["error"]["code"] == "config"
+    if target == "trusted":
+        assert envelope(result, "status", 0)["files"] == [
+            {"name": "a.age", "status": "missing", "reason": None}
+        ]
+    else:
+        envelope(result, "status", 2)
+        assert json.loads(result.stdout)["error"]["code"] == "config"
 
 
 @pytest.mark.parametrize("source", ["cli", "env", "user", "repo"])

@@ -460,7 +460,6 @@ def test_rekey_without_lockfile_reports_untracked_counts_and_warns_on_stale_only
     }
     assert [(w["code"], w["file"]) for w in json.loads(stale.stdout)["warnings"]] == [
         ("no_lockfile", None),
-        ("unverified", "a.age"),
     ]
 
     planned = repo.cli("rekey", "--dry-run", "--json")

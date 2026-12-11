@@ -42,22 +42,7 @@ _GIT_FLAGS = {
     "--noglob-pathspecs",
     "--icase-pathspecs",
 }
-# These common diff switches never consume a separate value. For other switches,
-# treat an immediately following bare -- conservatively: no-index diff can
-# consume it as a value instead of treating it as a pathspec separator.
-_DIFF_SWITCHES = {
-    "--",
-    "-p",
-    "--cached",
-    "--staged",
-    "--patch",
-    "--stat",
-    "--no-index",
-    "--textconv",
-    "--no-textconv",
-    "--color",
-    "--no-color",
-}
+_OUTPUT_COMMANDS = {"diff", "log", "show"}
 
 
 def require_git() -> None:
@@ -73,6 +58,7 @@ class GitCommand:
     options: list[str]
     command: list[str]
     color_insert: int
+    explicit_color: bool
 
     @property
     def uses_textconv(self) -> bool:
@@ -80,7 +66,8 @@ class GitCommand:
         return bool(self.command and self.command[0] in _TEXTCONV_COMMANDS)
 
 
-def _git_command_index(args: list[str]) -> int:
+def _git_globals(args: list[str]) -> tuple[int, bool]:
+    explicit_color = False
     tokens = iter(enumerate(args))
     for index, arg in tokens:
         flag, sep, value = arg.partition("=")
@@ -97,51 +84,44 @@ def _git_command_index(args: list[str]) -> int:
         elif arg.startswith(("-C", "-c")):
             flag, value = arg[:2], arg[2:]
         else:
-            return index
-        if flag in {"-c", "--config-env"} and value.partition("=")[0].lower() in {
-            "diff.age.cachetextconv",
-            "diff.age.textconv",
-        }:
-            raise AgesecretsError(
-                "git_config", "Cannot override the agesecrets Git diff driver.", ExitCode.USAGE
-            )
-    return len(args)
+            return index, explicit_color
+        if flag in {"-c", "--config-env"}:
+            key = value.partition("=")[0].lower()
+            if key in {"diff.age.cachetextconv", "diff.age.textconv"}:
+                raise AgesecretsError(
+                    "git_config", "Cannot override the agesecrets Git diff driver.", ExitCode.USAGE
+                )
+            explicit_color |= key in {"color.ui", "color.diff"}
+    return len(args), explicit_color
 
 
 def parse_git(args: list[str], *, diff: bool = False) -> GitCommand:
     """Validate Git arguments before any identity is unlocked."""
-    index = 0 if diff else _git_command_index(args)
+    index, explicit_color = (0, False) if diff else _git_globals(args)
     command = ["diff", *args] if diff else args[index:]
-    color_insert = 1
-    if command and command[0] in _TEXTCONV_COMMANDS:
-        before_separator = True
-        for position, arg in enumerate(command[1:], 1):
-            if arg == "--":
-                before_separator = False
-                previous = command[position - 1]
-                if (
-                    command[0] != "diff"
-                    or not previous.startswith("-")
-                    or previous in _DIFF_SWITCHES
-                    or "=" in previous
-                ):
-                    break
-                continue
+    if command and command[0] in _OUTPUT_COMMANDS:
+        # In a diff-producing command, -- may be an option operand rather than
+        # a path separator. Reject output options even after it.
+        for arg in command[1:]:
             option = arg.partition("=")[0]
-            # Git also accepts unambiguous abbreviations of --output.
             if option.startswith("--o") and "--output".startswith(option):
                 raise AgesecretsError(
                     "git_output", "Decrypted Git output cannot use --output.", ExitCode.USAGE
                 )
-            if before_separator and option == "--color":
+    color_insert = 1
+    if command[:1] == ["diff"]:
+        for position, arg in enumerate(command[1:], 1):
+            if arg == "--":
+                break
+            if arg.partition("=")[0] == "--color":
                 color_insert = position + 1
-    return GitCommand(args[:index], command, color_insert)
+    return GitCommand(args[:index], command, color_insert, explicit_color)
 
 
 def _textconv_command() -> str:
     package_root = str(Path(__file__).resolve().parent.parent)
     launcher = (
-        f"import sys; sys.path.insert(0, {package_root!r}); "
+        f"import sys; sys.path.append({package_root!r}); "
         "from agesecrets.cli import main; raise SystemExit(main(['_textconv', *sys.argv[1:]]))"
     )
     return shlex.join([sys.executable, "-I", "-S", "-c", launcher])
@@ -161,12 +141,14 @@ def run_git(cwd: Path, key: Path | None, git: GitCommand) -> int:
     driver_args = ["-c", f"diff.age.textconv={command}", "-c", "diff.age.cachetextconv=false"]
     child_args = git.command.copy()
     no_color = not color_enabled()
-    color_args = ["-c", "color.ui=never", "-c", "color.diff=never"] if no_color else []
-    if child_args[:1] == ["diff"] and no_color:
-        # Override any color flags without adding an option after bare path operands.
-        child_args.insert(git.color_insert, "--no-color")
+    color_args = ["-c", "color.ui=never"] if no_color else []
+    if no_color and not git.explicit_color:
+        color_args.extend(["-c", "color.diff=never"])
+        if child_args[:1] == ["diff"]:
+            # Override color flags without adding an option after bare path operands.
+            child_args.insert(git.color_insert, "--no-color")
     return run_child(
-        ["git", *git.options, *color_args, *driver_args, *child_args],
+        ["git", *color_args, *git.options, *driver_args, *child_args],
         cwd,
         child_env,
         cancel_on_sigint=True,

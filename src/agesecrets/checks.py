@@ -13,7 +13,7 @@ from .config import safe_path
 from .errors import AgesecretsError, ExitCode
 from .gitdiff import require_git
 from .header import read_header
-from .manifest import fingerprints, load_manifest, manifest_path
+from .manifest import fingerprints, load_manifest
 from .output import CheckFinding, Result
 from .recipients import PQ_KINDS, parse_recipient
 from .rules import evaluate_rules, is_toml_rules, nix_command
@@ -32,12 +32,16 @@ _ISSUES = {
     "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
     "non_pq_recipient": "Rule contains a non-post-quantum recipient.",
 }
-_NATIVE = PQ_KINDS | {"X25519", "age1tag", "ssh-ed25519", "ssh-rsa", "scrypt"}
-_TAGGED_KINDS = {
+_STANZA_KIND = {
+    "mlkem768x25519": "age1pq",
+    "X25519": "age1",
     "mlkem768p256tag": "age1tagpq",
     "mlkem768p256tagv2": "age1tagpq",
     "p256tag": "age1tag",
     "p256tagv2": "age1tag",
+    "ssh-ed25519": "ssh-ed25519",
+    "ssh-rsa": "ssh-rsa",
+    "scrypt": "scrypt",
 }
 _HEADER_FINDINGS = {
     "invalid_header": "Managed ciphertext has an invalid age header.",
@@ -61,9 +65,9 @@ def _header_issue(rule: "Rule", *, require_pq: bool, check_shape: bool) -> str |
         header = read_header(rule.path)
     except (OSError, ValueError):
         return "invalid_header"
-    kinds = tuple(_TAGGED_KINDS.get(kind, kind) for kind in header.stanza_types)
+    kinds = tuple(_STANZA_KIND.get(kind, "plugin") for kind in header.stanza_types)
     if check_shape:
-        actual = Counter(kind if kind in _NATIVE else "plugin" for kind in kinds)
+        actual = Counter(kinds)
         expected = Counter(r.kind for r in rule.recipients)
         tags = Counter((r.kind, r.tag) for r in rule.recipients if r.tag is not None)
         if header.armor != rule.armor or actual != expected or Counter(header.ssh_tags) != tags:
@@ -279,6 +283,19 @@ def _ciphertext_findings(rules: "dict[str, Rule]", *, require_pq: bool) -> list[
     ]
 
 
+def _lockfile_findings(config: "RepoConfig") -> tuple[list[CheckFinding], list[CheckFinding]]:
+    if config.rules is None:
+        return [], []
+    try:
+        if load_manifest(config).exists:
+            return [], []
+    except AgesecretsError as exc:
+        return [CheckFinding(exc.code, exc.message, "agesecrets.lock.json")], []
+    return [], [
+        CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
+    ]
+
+
 def doctor(config: "RepoConfig") -> Result:
     """Check dependencies, Git settings, rules, recipients and ciphertext headers."""
     errors = []
@@ -305,6 +322,8 @@ def doctor(config: "RepoConfig") -> Result:
         errors.extend(_git_findings(config, rules))
     errors.extend(_recipient_findings(config))
     errors.extend(_backup_findings(config))
+    lock_errors, lock_warnings = _lockfile_findings(config)
+    errors.extend(lock_errors)
     warnings = errors.copy()
     if not tools["op"]:
         warnings.append(CheckFinding("optional_op", "1Password CLI is not installed (optional)."))
@@ -315,10 +334,7 @@ def doctor(config: "RepoConfig") -> Result:
                 "1Password CLI is skipped in an SSH session (use --op-over-ssh to allow).",
             )
         )
-    if config.rules is not None and not manifest_path(config.root).exists():
-        warnings.append(
-            CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
-        )
+    warnings.extend(lock_warnings)
     exit_code = (
         ExitCode.DEPENDENCY
         if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
