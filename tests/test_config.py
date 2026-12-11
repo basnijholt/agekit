@@ -97,9 +97,12 @@ def _capture_nix(repo: Repo, evaluator: str) -> tuple[Path, Path, Path]:
         evaluator,
         f"""import json, os, subprocess, sys
 from pathlib import Path
-assert os.environ['NIX_PATH'] == ''
-assert 'NIX_CONFIG' not in os.environ and 'NIX_USER_CONF_FILES' not in os.environ
-for key in ('HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME'):
+assert {{key: value for key, value in os.environ.items() if key.startswith('NIX_')}} == {{
+    'NIX_PATH': '', 'NIX_USER_CONF_FILES': '', 'NIX_CACHE_HOME': os.devnull,
+    'NIX_CONFIG_HOME': os.devnull, 'NIX_DATA_HOME': os.devnull, 'NIX_STATE_HOME': os.devnull,
+}}
+for key in ('HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS',
+            'XDG_DATA_HOME', 'XDG_STATE_HOME'):
     assert os.environ[key] == os.devnull, key
 Path({str(invocation)!r}).write_text(json.dumps(sys.argv[1:]))
 result = subprocess.run([{str(real)!r}, *sys.argv[1:]], capture_output=True, check=False)
@@ -133,8 +136,22 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
     user_conf = repo.sandbox / "nix.conf"
     flags = "extra-experimental-features = flakes fetch-tree"
     user_conf.write_text(flags)
+    parent_cache = repo.sandbox / "nix-cache"
+    parent_cache.mkdir()
+    config_home = repo.sandbox / "nix-config"
+    config_dirs = repo.sandbox / "xdg-config-dirs"
+    config_home.mkdir()
+    (config_home / "nix.conf").write_text(flags)
+    (config_dirs / "nix").mkdir(parents=True)
+    (config_dirs / "nix/nix.conf").write_text(flags)
     repo.paths.update(
-        NIX_PATH=f"outside={outside}", NIX_CONFIG=flags, NIX_USER_CONF_FILES=str(user_conf)
+        NIX_PATH=f"outside={outside}",
+        NIX_CONFIG=flags,
+        NIX_USER_CONF_FILES=str(user_conf),
+        NIX_CACHE_HOME=str(parent_cache),
+        NIX_CONFIG_HOME=str(config_home),
+        NIX_TEST_SENTINEL="fixture",
+        XDG_CONFIG_DIRS=str(config_dirs),
     )
     rules = policy / "secrets.nix"
     rules.write_text('{ "a.age".publicKeys = [ (import ./inventory.nix) ]; }')
@@ -146,7 +163,8 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
     file_url = json.dumps((policy / "external.txt").as_uri())
     tar_url = json.dumps((policy / "external.tar.gz").as_uri())
     restricted = "is forbidden in restricted mode"
-    no_cache = rf"{re.escape(os.devnull)}/nix[^\n]*Not a directory"
+    no_cache = rf"creating directory [^\n]*{re.escape(os.devnull)}[^\n]*Not a directory"
+    local_fetches = (f"builtins.fetchurl {file_url}", f"builtins.fetchTarball {tar_url}")
     missing_fetch_tree = "attribute 'fetchTree' missing"
     for expression, denial in (
         ("builtins.readFile ../outside/public.txt", restricted),
@@ -154,11 +172,7 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
         ("builtins.readFile ./external.txt", restricted),
         ('builtins.hashFile "sha256" ./external.txt', restricted),
         ("builtins.readDir ./result", restricted),
-        (
-            f"builtins.fetchurl {file_url}",
-            rf"addToStore.*dummy://|dummy://.*addToStore|{restricted}|{no_cache}",
-        ),
-        (f"builtins.fetchTarball {tar_url}", rf"fetcher-locks|tarball-cache-v2|{no_cache}"),
+        *((fetch, no_cache) for fetch in local_fetches),
         (f"builtins.fetchTree {file_url}", missing_fetch_tree),
         ('builtins.fetchTree { type = "indirect"; id = "nixpkgs"; }', missing_fetch_tree),
         (
@@ -177,6 +191,9 @@ def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
         assert json.loads(result.stdout)["error"]["code"] == "rules_eval", expression
         stderr = diagnostics.read_text()
         assert re.search(denial, stderr), (expression, stderr)
+        if expression in local_fetches:
+            assert "addToStore" not in stderr
+        assert not list(parent_cache.iterdir())
 
 
 @pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])

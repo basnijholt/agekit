@@ -50,7 +50,18 @@ _NIX_RESTRICTIONS = [
     "extra-experimental-features",
     "",
 ]
-_NIX_HOME_VARS = ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
+_NIX_BLOCKED_DIRS = (
+    "NIX_CACHE_HOME",
+    "NIX_CONFIG_HOME",
+    "NIX_DATA_HOME",
+    "NIX_STATE_HOME",
+    "HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+)
 _TomlTree: TypeAlias = tuple["str | _TomlTree", ...]
 
 
@@ -279,12 +290,11 @@ def nix_command() -> list[str]:
 
 
 def _nix_environment() -> dict[str, str]:
-    child = os.environ.copy()
-    child.pop("NIX_CONFIG", None)
-    child.pop("NIX_USER_CONF_FILES", None)
-    child["NIX_PATH"] = ""
-    # In addition to blocking user config/registries, make fetcher cache paths unusable.
-    child.update(dict.fromkeys(_NIX_HOME_VARS, os.devnull))
+    child = {name: value for name, value in os.environ.items() if not name.startswith("NIX_")}
+    # An explicitly empty user-config list prevents Nix from using its usual fallbacks.
+    child.update(NIX_PATH="", NIX_USER_CONF_FILES="")
+    # Nix-specific homes take precedence over XDG homes; block both before any fetch.
+    child.update(dict.fromkeys(_NIX_BLOCKED_DIRS, os.devnull))
     return child
 
 
