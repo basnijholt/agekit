@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import age
-from .checks import inspect_file
+from .checks import ciphertext_findings, inspect_file
 from .children import editor_command, run_child
 from .config import safe_path
 from .errors import AgesecretsError, ExitCode
@@ -116,7 +116,7 @@ def _stale_targets(
         status = inspect_file(rule, lock, require_pq=require_pq).status
         if status == "stale":
             stale.append(rule)
-        elif lock.exists and status == "unverified":
+        elif status == "unverified":
             warnings.append(
                 CheckFinding(
                     "unverified",
@@ -167,6 +167,18 @@ def _edit_diff(cwd: Path, key: Path, updates: "list[tuple[Rule, bytes]]") -> int
     return run_git(cwd, key, GitCommand([], ["diff", "--", *paths], 1, explicit_color=False))
 
 
+def _preflight_edit(targets: "list[Rule]", config: "RepoConfig") -> None:
+    _preflight(targets, config)
+    for finding in ciphertext_findings(targets, require_pq=config.require_pq):
+        if finding.code == "non_pq_stanza":
+            raise AgesecretsError(
+                finding.code,
+                f"{finding.file}: {finding.message}",
+                ExitCode.CHECK,
+                "Use agesecrets rekey to migrate the ciphertext.",
+            )
+
+
 def edit(config: "RepoConfig", args: "Namespace") -> Result:
     """Edit private temporary copies, then atomically replace changed ciphertexts."""
     if not args.dry_run and (config.no_input or not sys.stdin.isatty()):
@@ -178,7 +190,7 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
         )
     rules = evaluate_rules(config)
     targets = select_rules(rules, args.names)
-    _preflight(targets, config)
+    _preflight_edit(targets, config)
     lock = load_manifest(config)
     if args.dry_run:
         return _report(targets, dry_run=True)

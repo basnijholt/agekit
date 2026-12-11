@@ -16,10 +16,12 @@ from .header import read_header
 from .manifest import LOCKFILE, fingerprints, load_manifest
 from .output import CheckFinding, Result
 from .recipients import PQ_KINDS, STANZA_KIND, mixes_pq, parse_recipient
-from .rules import evaluate_rules, is_toml_rules, nix_command
+from .rules import evaluate_rules, nix_command
 from .session import KeySession, op_skipped_for_ssh
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .config import RepoConfig
     from .manifest import Manifest
     from .rules import Rule
@@ -262,24 +264,24 @@ def _backup_findings(config: "RepoConfig") -> list[CheckFinding]:
     return findings
 
 
-def _ciphertext_findings(rules: "dict[str, Rule]", *, require_pq: bool) -> list[CheckFinding]:
+def ciphertext_findings(rules: "Iterable[Rule]", *, require_pq: bool) -> list[CheckFinding]:
+    """Check existing headers against the PQ policy, independently of rule shape."""
     if not require_pq:
         return []
     return [
         CheckFinding(issue, _HEADER_FINDINGS[issue], rule.name)
-        for rule in rules.values()
+        for rule in rules
         if rule.path.exists() and (issue := _header_issue(rule, require_pq=True, check_shape=False))
     ]
 
 
 def _lockfile_findings(config: "RepoConfig") -> tuple[list[CheckFinding], list[CheckFinding]]:
-    if config.rules is None:
-        return [], []
     try:
-        if load_manifest(config).exists:
-            return [], []
+        exists = load_manifest(config).exists
     except AgesecretsError as exc:
         return [CheckFinding(exc.code, exc.message, LOCKFILE)], []
+    if exists or (config.rules is not None and not config.rules.parent.is_relative_to(config.root)):
+        return [], []
     return [], [
         CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
     ]
@@ -288,25 +290,22 @@ def _lockfile_findings(config: "RepoConfig") -> tuple[list[CheckFinding], list[C
 def doctor(config: "RepoConfig") -> Result:
     """Check dependencies, Git settings, rules, recipients and ciphertext headers."""
     errors = []
-    has_rules = config.rules is not None and config.rules.is_file()
-    needs_nix = has_rules and not is_toml_rules(config.selected_rules)
     tools: dict[str, bool] = {"op": shutil.which("op") is not None}
     for name, probe in (("age", age.require_age), ("nix", nix_command), ("git", require_git)):
         try:
             probe()
             tools[name] = True
         except AgesecretsError as exc:
-            if name != "nix" or needs_nix:
+            if name != "nix":
                 errors.append(CheckFinding(exc.code, exc.message))
             tools[name] = False
     rules = {}
-    if not needs_nix or tools["nix"]:
-        try:
-            rules = evaluate_rules(config)
-            errors.extend(_rule_findings(rules))
-        except AgesecretsError as exc:
-            errors.append(CheckFinding(exc.code, exc.message))
-    errors.extend(_ciphertext_findings(rules, require_pq=config.require_pq))
+    try:
+        rules = evaluate_rules(config)
+        errors.extend(_rule_findings(rules))
+    except AgesecretsError as exc:
+        errors.append(CheckFinding(exc.code, exc.message))
+    errors.extend(ciphertext_findings(rules.values(), require_pq=config.require_pq))
     if tools["git"]:
         errors.extend(_git_findings(config, rules))
     errors.extend(_recipient_findings(config))
@@ -326,7 +325,7 @@ def doctor(config: "RepoConfig") -> Result:
     warnings.extend(lock_warnings)
     exit_code = (
         ExitCode.DEPENDENCY
-        if not tools["age"] or not tools["git"] or (needs_nix and not tools["nix"])
+        if not tools["age"] or not tools["git"] or any(f.code == "missing_nix" for f in errors)
         else ExitCode.CHECK
     )
     error = (

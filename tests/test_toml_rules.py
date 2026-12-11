@@ -286,7 +286,7 @@ def test_doctor_skips_nix_only_when_not_needed(
     assert [w["code"] for w in json.loads(result.stdout)["warnings"]] == [
         finding,
         "optional_op",
-        *(["no_lockfile"] if kind == "nix" else []),
+        "no_lockfile",
     ]
 
 

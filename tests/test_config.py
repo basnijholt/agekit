@@ -160,6 +160,45 @@ def test_discovered_link_cannot_select_external_rules(repo: Repo, extension: str
     envelope(repo.cli("status", "--rules", str(link), "--json"), "status", 0)
 
 
+def test_dangling_in_repo_rules_link_does_not_mask_toml(nix_free_repo: Repo) -> None:
+    repo = nix_free_repo
+    (repo.root / "agenix-rules.nix").symlink_to("missing.nix")
+    (repo.root / "secrets.toml").write_text(
+        f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
+    report = repo.cli("status", "--json")
+    assert envelope(report, "status", 0)["files"] == [
+        {"name": "a.age", "status": "missing", "reason": None}
+    ]
+
+
+@pytest.mark.parametrize("kind", ["external", "dangling-external", "loop", "parent-loop"])
+def test_unsafe_discovery_is_reported_by_status_and_doctor(nix_free_repo: Repo, kind: str) -> None:
+    repo = nix_free_repo
+    link = repo.root / "agenix-rules.nix"
+    external = repo.sandbox / "external.nix"
+    target = Path("../external.nix")
+    if kind == "external":
+        external.write_text("{}\n")
+    elif kind == "loop":
+        target = Path(link.name)
+    elif kind == "parent-loop":
+        (repo.root / "loop").symlink_to("loop", target_is_directory=True)
+        target = Path("loop/external.nix")
+    link.symlink_to(target)
+    (repo.root / "secrets.toml").write_text("[files]\n")
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    status = repo.cli("status", "--json")
+    envelope(status, "status", 2)
+    assert json.loads(status.stdout)["error"]["code"] == "unsafe_path"
+    doctor = repo.cli("doctor", "--json")
+    envelope(doctor, "doctor", 3)
+    findings = {w["code"] for w in json.loads(doctor.stdout)["warnings"]}
+    assert findings.isdisjoint({"missing_rules", "missing_nix", "rules_eval"})
+    assert "unsafe_path" in findings
+
+
 @pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
 def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
     _, diagnostics, _ = _capture_nix(repo, evaluator)

@@ -339,19 +339,28 @@ def test_stale_rekey_names_skipped_unverified_files(repo: Repo, *, tracked_b: bo
 
 
 def test_stale_rekey_warns_before_creating_first_lockfile(repo: Repo) -> None:
-    repo.rules({"a.age": [repo.public]}, armor=True)
-    repo.encrypt("a.age", b"needs armor")
-    assert not (repo.root / "agesecrets.lock.json").exists()
+    repo.rules({"a.age": [repo.public], "b.age": [repo.public]}, armor=True)
+    changed = repo.encrypt("a.age", b"needs armor")
+    skipped = repo.encrypt("b.age", b"already armored", armor=True)
+    before = changed.read_bytes(), skipped.read_bytes()
+    lockfile = repo.root / "agesecrets.lock.json"
+    assert not lockfile.exists()
     opts = ("rekey", "--stale-only", "--write-lock", "--identity", str(repo.key), "--json")
     result = repo.cli(*opts)
-    data = envelope(result, "rekey", 0)
-    assert data["files"] == ["a.age"]
-    assert [w["code"] for w in json.loads(result.stdout)["warnings"]] == ["no_lockfile"]
-    assert (repo.root / "agesecrets.lock.json").is_file()
-    assert _states(repo) == {"a.age": "ok"}
+    assert envelope(result, "rekey", 0)["files"] == ["a.age"]
+    assert [(w["code"], w["file"]) for w in json.loads(result.stdout)["warnings"]] == [
+        ("no_lockfile", None),
+        ("unverified", "b.age"),
+    ]
+    assert json.loads(lockfile.read_bytes())["files"].keys() == {"a.age"}
+    assert changed.read_bytes() != before[0]
+    assert skipped.read_bytes() == before[1]
+    assert _states(repo) == {"a.age": "ok", "b.age": "unverified"}
     result = repo.cli(*opts)
-    envelope(result, "rekey", 0)
-    assert json.loads(result.stdout)["warnings"] == []
+    assert envelope(result, "rekey", 0)["files"] == []
+    assert [(w["code"], w["file"]) for w in json.loads(result.stdout)["warnings"]] == [
+        ("unverified", "b.age")
+    ]
 
 
 def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) -> None:
@@ -380,6 +389,17 @@ def test_rules_outside_repo_work_without_lockfile_but_cannot_use_it(repo: Repo) 
     assert path.read_bytes() != before
     assert repo.run("age", "-d", "-i", str(repo.key), str(path)).stdout == b"fixture"
     assert not (repo.root / "agesecrets.lock.json").exists()
+    # Git cannot query attributes of files outside the worktree; isolate the lockfile check.
+    repo.rules({}, path=rules_path)
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    result = repo.cli("doctor", "--json", *options)
+    envelope(result, "doctor", 0)
+    assert "no_lockfile" not in {w["code"] for w in json.loads(result.stdout)["warnings"]}
+    (repo.root / "agesecrets.lock.json").write_text('{"version": 1, "files": {}}')
+    result = repo.cli("doctor", "--json", *options)
+    envelope(result, "doctor", 3)
+    assert "lockfile_scope" in {w["code"] for w in json.loads(result.stdout)["warnings"]}
 
 
 def test_check_json_authenticates_every_file_without_printing_plaintext(repo: Repo) -> None:
@@ -463,24 +483,32 @@ def test_doctor_checks_effective_diff_attributes_for_each_rule(repo: Repo) -> No
     envelope(repo.cli("doctor", "--json", cwd=nested), "doctor", 0)
 
 
-@pytest.mark.parametrize("symlink", [False, True], ids=["invalid", "symlink"])
-def test_doctor_reports_bad_lockfile(nix_free_repo: Repo, *, symlink: bool) -> None:
+@pytest.mark.parametrize("rules", [True, False], ids=["rules", "no-rules"])
+@pytest.mark.parametrize("kind", ["invalid", "symlink", "missing"])
+def test_doctor_checks_lockfile_with_or_without_rules(
+    nix_free_repo: Repo, *, rules: bool, kind: str
+) -> None:
     repo = nix_free_repo
-    (repo.root / "secrets.toml").write_text("[files]\n")
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.run("git", "config", "diff.age.cachetextconv", "false")
+    if rules:
+        (repo.root / "secrets.toml").write_text("[files]\n")
     lockfile = repo.root / "agesecrets.lock.json"
-    if symlink:
+    if kind == "symlink":
         target = repo.sandbox / "external.json"
         target.write_text('{"version": 1, "files": {}}')
         lockfile.symlink_to(target)
-    else:
+    elif kind == "invalid":
         lockfile.write_text("not a lockfile")
     result = repo.cli("doctor", "--json")
-    envelope(result, "doctor", 3)
-    payload = json.loads(result.stdout)
-    assert payload["error"]["code"] == "doctor_failed"
-    issues = {w["code"]: w["file"] for w in payload["warnings"]}
-    assert issues["unsafe_path" if symlink else "invalid_lockfile"] == lockfile.name
-    assert "no_lockfile" not in issues
+    envelope(result, "doctor", 0 if rules and kind == "missing" else 3)
+    issues = {w["code"]: w["file"] for w in json.loads(result.stdout)["warnings"]}
+    assert ("missing_rules" in issues) is not rules
+    if kind == "missing":
+        assert "no_lockfile" in issues
+    else:
+        assert issues["unsafe_path" if kind == "symlink" else "invalid_lockfile"] == lockfile.name
+        assert "no_lockfile" not in issues
 
 
 def test_doctor_warns_when_lockfile_is_absent(repo: Repo) -> None:

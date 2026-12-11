@@ -61,28 +61,32 @@ def relative_path(value: str) -> Path:
     return relative
 
 
-def safe_path(base: Path, value: str, *, allow_in_tree_link: bool = False) -> Path:
-    """Validate a relative path, optionally allowing its final link to stay in the tree."""
+def safe_path(base: Path, value: str) -> Path:
+    """Validate a relative path without traversing symlinks."""
     result = base
-    parts = relative_path(value).parts
-    for index, part in enumerate(parts):
+    for part in relative_path(value).parts:
         result /= part
         if result.is_symlink():
-            if allow_in_tree_link and index == len(parts) - 1:
-                try:
-                    if result.resolve().is_relative_to(base):
-                        return result
-                except (OSError, RuntimeError):
-                    pass
-                raise AgesecretsError(
-                    "unsafe_path",
-                    "Discovered rules must stay inside the repository.",
-                    ExitCode.USAGE,
-                ) from None
             raise AgesecretsError(
                 "unsafe_path", "Repository paths cannot use symlinks.", ExitCode.USAGE
             )
     return result
+
+
+def resolve_discovered_rules(path: Path, root: Path) -> Path:
+    """Resolve a discovered rules path without letting it escape the repository."""
+    try:
+        try:
+            target = path.resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            target = path.resolve()
+        if target.is_relative_to(root):
+            return target
+    except (OSError, RuntimeError):
+        pass
+    raise AgesecretsError(
+        "unsafe_path", "Discovered rules must stay inside the repository.", ExitCode.USAGE
+    ) from None
 
 
 def _git_root(start: Path) -> Path | None:
@@ -95,22 +99,24 @@ def is_toml_rules(path: Path | None) -> bool:
 
 
 def _discover_rules(start: Path, root: Path) -> Path | None:
-    ancestors = start.relative_to(root).parts
-    return next(
-        (
-            p
-            for p in (
-                start / "agenix-rules.nix",
-                start / "secrets.nix",
-                *((start.parents[i] / "agenix-rules.nix") for i in range(len(ancestors))),
-                root / "secrets.nix",
-                start / "secrets.toml",
-                root / "secrets.toml",
-            )
-            if p.is_file() or p.is_symlink()
-        ),
-        None,
-    )
+    depth = len(start.relative_to(root).parts)
+    for path in (
+        start / "agenix-rules.nix",
+        start / "secrets.nix",
+        *(parent / "agenix-rules.nix" for parent in start.parents[:depth]),
+        root / "secrets.nix",
+        start / "secrets.toml",
+        root / "secrets.toml",
+    ):
+        if path.is_symlink():
+            try:
+                resolve_discovered_rules(path, root)
+            except AgesecretsError:
+                # Preserve unsafe selections so doctor reports them as findings.
+                return path
+        if path.is_file():
+            return path
+    return None
 
 
 def _personal(root: Path, name: str | None) -> tuple[str, Path | None, Path | None]:
@@ -222,15 +228,8 @@ def _rules_paths(
     elif (relative := _text(repo)) is not None:
         source = safe_path(root, relative)
     else:
-        discovered = _discover_rules(start, root)
-        if discovered is None:
-            return None, None
         # Keep discovered ciphertexts beside the discovery path, not the symlink target.
-        return safe_path(
-            root,
-            discovered.relative_to(root).as_posix(),
-            allow_in_tree_link=True,
-        ), None
+        return _discover_rules(start, root), None
     if is_toml_rules(source):
         # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
         return _resolve_config_path(source.parent) / source.name, source

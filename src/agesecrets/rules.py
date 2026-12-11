@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeAlias
 
 from . import files
-from .config import is_toml_rules, relative_path, safe_path
+from .config import is_toml_rules, relative_path, resolve_discovered_rules, safe_path
 from .errors import AgesecretsError, ExitCode
 from .recipients import PQ_KINDS, Recipient, mixes_pq, parse_recipient
 
@@ -289,15 +289,15 @@ def _nix_environment() -> dict[str, str]:
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     """Load TOML or evaluate Nix once, then validate the rule map."""
     rules = config.rules
-    if rules is None or not rules.is_file():
+    target = rules
+    if rules is not None and config.rules_source is None:
+        target = resolve_discovered_rules(rules, config.root)
+    if rules is None or target is None or not target.is_file():
         raise AgesecretsError(
             "missing_rules", "No rules file found.", ExitCode.USAGE, "Use --rules PATH."
         )
-    target = rules.resolve()
-    if config.rules_source is None and not target.is_relative_to(config.root):
-        raise AgesecretsError(
-            "unsafe_path", "Discovered rules must stay inside the repository.", ExitCode.USAGE
-        )
+    if config.rules_source is not None:
+        target = target.resolve()
     if is_toml_rules(config.selected_rules):
         return _toml_rules(target, rules.parent, require_pq=config.require_pq)
     command = nix_command()

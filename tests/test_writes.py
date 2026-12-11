@@ -73,22 +73,66 @@ def test_init_merges_gitattributes(repo: Repo, before: bytes | None, after: byte
     assert attrs.read_bytes() == after
 
 
-def test_init_op_create_uses_configured_document_and_keeps_key(repo: Repo) -> None:
+@pytest.mark.parametrize("generated", [False, True], ids=["existing", "generated"])
+def test_init_op_create_uses_configured_document_and_keeps_key(
+    repo: Repo, *, generated: bool
+) -> None:
     (repo.root / ".agesecrets.toml").write_text('op_document = "Fixture document"\n')
     repo.script(
         "op",
-        """import sys
+        f"""import os, sys
 from pathlib import Path
 assert sys.argv[1:3] == ['document', 'create']
-assert Path(sys.argv[3]).is_file()
+key = Path(sys.argv[3])
+assert key.is_file()
+if {generated!r}:
+    session = key.parent.parent
+    assert session.parent == Path({str(repo.runtime)!r}).resolve(), session
+    assert session.name.startswith(f'agesecrets-session-{{os.getppid()}}-'), session
 assert sys.argv[4:] == ['--title', 'Fixture document', '--file-name', 'fixture-pq.key']
 print('synthetic op output must remain private')""",
     )
     existing = repo.key.read_bytes()
-    result = repo.tty("init", str(repo.key), "--name", "fixture", "--json")
+    args = () if generated else (str(repo.key),)
+    result = repo.tty("init", *args, "--name", "fixture", "--json")
     assert (result.code, result.prompts) == (0, 2), result.output
     assert b"synthetic op output" not in result.output
     assert repo.key.read_bytes() == existing
+
+
+def test_edit_blocks_classical_ciphertext_before_unlock(nix_free_repo: Repo) -> None:
+    repo = nix_free_repo
+    old_key, old_public = repo.generate("classical", pq=False)
+    path = repo.encrypt("a.age", b"fixture", old_public)
+    original = path.read_bytes()
+    (repo.root / "secrets.toml").write_text(
+        f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
+    personal = repo.root / "recipient.txt"
+    personal.write_text(old_public)
+    calls = repo.fake_op(old_key)
+    edited = repo.sandbox / "editor-called"
+    repo.paths["EDITOR"] = str(
+        repo.script("editor", f"from pathlib import Path\nPath({str(edited)!r}).touch()")
+    )
+    args = ("edit", "a", "--op-over-ssh", "--recipient", personal.name, "--no-diff")
+    result = repo.tty(*args, "--json")
+    assert (result.code, result.prompts) == (3, 0), result.output
+    assert json.loads(result.output)["error"]["code"] == "non_pq_stanza"
+    assert not calls.exists()
+    assert not edited.exists()
+    assert path.read_bytes() == original
+
+    result = repo.tty(*args, "--no-require-pq")
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert calls.exists()
+    assert edited.exists()
+    assert path.read_bytes() == original
+
+    migrated = repo.cli("rekey", "a", "--identity", str(old_key), "--json")
+    envelope(migrated, "rekey", 0)
+    assert path.read_bytes() != original
+    assert _decrypt(repo, "a.age") == b"fixture"
 
 
 def test_init_op_create_timeout_kills_process_group(repo: Repo) -> None:
