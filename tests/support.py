@@ -135,13 +135,14 @@ class Repo:
     def runtime(self) -> Path:
         return Path(self.paths["XDG_RUNTIME_DIR"])
 
-    def user_config(self, text: str) -> None:
+    def user_config(self, text: str) -> Path:
         config_home = Path(self.paths.get("XDG_CONFIG_HOME", "."))
         if not config_home.is_absolute():
             config_home = Path(self.paths["HOME"]) / ".config"
         config = config_home / "agesecrets/config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(text)
+        return config
 
     def run(
         self, *args: str, data: bytes | None = None, cwd: Path | None = None, check: bool = True

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from argparse import Namespace
 
 _USER_ONLY = {"identity", "op_over_ssh", "skip_empty_recipients", "require_pq"}
+_MAX_CONFIG_LINKS = 40
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,49 +155,52 @@ def _read_settings(path: Path) -> dict[str, object]:
         raise AgesecretsError("config", "Cannot read agesecrets config.", ExitCode.USAGE) from None
 
 
-def _user_config_path() -> Path:
+def _user_config_path() -> Path | None:
     config_home = Path(os.getenv("XDG_CONFIG_HOME") or ".")
     if not config_home.is_absolute():
-        config_home = Path.home() / ".config"
+        try:
+            config_home = Path.home() / ".config"
+        except RuntimeError:
+            return None
     return config_home / "agesecrets/config.toml"
 
 
-def _check_config_parents(path: Path, owners: set[int]) -> None:
-    for directory in reversed(path.parents):
-        info = directory.lstat()
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid not in owners
-            or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
-        ):
-            raise _unsafe_user_config()
-
-
-def _user_settings(path: Path) -> dict[str, object]:
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return {}
-    except OSError:
-        raise _unsafe_user_config() from None
+def _trusted_config_path(path: Path) -> Path:
     owners = {os.geteuid(), 0}
-    try:
-        # Check each link's own directories, not just the final target's. Unix
-        # symlink mode bits aren't meaningful; validate ownership and the target mode.
-        for _ in range(40):
-            _check_config_parents(path, owners)
-            if info.st_uid not in owners:
-                break
-            if stat.S_ISLNK(info.st_mode):
-                path = path.parent / path.readlink()
-                info = path.lstat()
-                continue
-            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022:
-                return _read_settings(path)
+    # Validate each link before following it, including intervening directories.
+    # Symlink mode bits have no meaning here.
+    pending, base, links = list(reversed(path.absolute().parts)), Path(), 0
+    while pending and links < _MAX_CONFIG_LINKS:
+        part = pending.pop()
+        candidate = base / part
+        info = candidate.lstat()
+        if info.st_uid not in owners:
             break
+        if stat.S_ISLNK(info.st_mode):
+            pending.extend(reversed(candidate.readlink().parts))
+            links += 1
+        elif pending:
+            if not stat.S_ISDIR(info.st_mode) or (
+                info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
+            ):
+                break
+            base = base.parent if part == ".." else candidate
+        elif stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022:
+            return candidate
+    raise _unsafe_user_config()
+
+
+def _user_settings(path: Path | None) -> dict[str, object]:
+    if path is None:
+        return {}
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+        return _read_settings(_trusted_config_path(path))
     except OSError:
         raise _unsafe_user_config() from None
-    raise _unsafe_user_config()
 
 
 def _unsafe_user_config() -> AgesecretsError:
@@ -229,8 +233,17 @@ def _rules_paths(
         ), None
     if is_toml_rules(source):
         # Like discovery, anchor TOML paths beside the selected file, not its symlink target.
-        return source.parent.resolve() / source.name, source
-    return source.resolve(), source
+        return _resolve_config_path(source.parent) / source.name, source
+    return _resolve_config_path(source), source
+
+
+def _resolve_config_path(path: Path, *, user_dir: Path | None = None) -> Path:
+    try:
+        return (user_dir / path.expanduser() if user_dir is not None else path).resolve()
+    except (OSError, RuntimeError):
+        raise AgesecretsError(
+            "config", "Cannot resolve agesecrets config path.", ExitCode.USAGE
+        ) from None
 
 
 def _identity_path(
@@ -240,20 +253,15 @@ def _identity_path(
     if value is None:
         return None
     if explicit is not None:
-        return (start / value).resolve()
-    try:
-        return (user_dir / Path(value).expanduser()).resolve()
-    except RuntimeError:
-        raise AgesecretsError(
-            "config", "Cannot resolve user config identity.", ExitCode.USAGE
-        ) from None
+        return _resolve_config_path(start / value)
+    return _resolve_config_path(Path(value), user_dir=user_dir)
 
 
 def load_config(args: "Namespace") -> RepoConfig:
     """Apply CLI, environment, user config, repo config, then discovery and defaults."""
-    start = Path(
-        getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd()
-    ).resolve()
+    start = _resolve_config_path(
+        Path(getattr(args, "repo", None) or os.getenv("AGESECRETS_REPO") or Path.cwd())
+    )
     if not start.is_dir():
         raise AgesecretsError("config", "Repository directory does not exist.", ExitCode.USAGE)
     root = _git_root(start) or start
@@ -283,7 +291,7 @@ def load_config(args: "Namespace") -> RepoConfig:
         timeout = float(timeout_value)
         if not 0 < timeout < float("inf"):
             raise ValueError
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         raise AgesecretsError(
             "config", "op_timeout must be a positive number.", ExitCode.USAGE
         ) from None
@@ -308,7 +316,9 @@ def load_config(args: "Namespace") -> RepoConfig:
         rules_source=rules_source,
         recipient=personal_path("recipient", recipient),
         locked_key=personal_path("locked_key", locked),
-        identity=_identity_path(explicit_identity, user.get("identity"), start, user_path.parent),
+        identity=_identity_path(
+            explicit_identity, user.get("identity"), start, user_path.parent if user_path else start
+        ),
         name=name,
         op_document=document,
         op_timeout=timeout,

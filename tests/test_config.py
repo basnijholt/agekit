@@ -2,10 +2,13 @@ import json
 import os
 import re
 import tarfile
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
+from agesecrets.config import load_config
+from agesecrets.errors import AgesecretsError
 from tests.support import LAUNCHER, Repo, envelope
 
 
@@ -432,8 +435,7 @@ def test_user_config_accepts_identity_and_skip_empty_recipients(
 def test_user_config_rejects_writable_paths(nix_free_repo: Repo, mode: int, location: str) -> None:
     repo = nix_free_repo
     (repo.root / "secrets.toml").write_text("[files]\n")
-    repo.user_config("require_pq = false\n")
-    path = Path(repo.paths["HOME"]) / ".config/agesecrets/config.toml"
+    path = repo.user_config("require_pq = false\n")
     unsafe = {"file": path, "directory": path.parent, "ancestor": path.parents[2]}[location]
     unsafe.chmod(mode if location == "file" else mode | 0o111)
     result = repo.cli("status", "--json")
@@ -442,19 +444,35 @@ def test_user_config_rejects_writable_paths(nix_free_repo: Repo, mode: int, loca
 
 
 @pytest.mark.parametrize(
-    "target", ["trusted", "writable-file", "writable-directory", "link-parent"]
+    "target",
+    [
+        "trusted",
+        "writable-file",
+        "writable-directory",
+        "link-parent",
+        "writable-parent",
+        "writable-hop",
+    ],
 )
 def test_user_config_checks_symlink_chains(nix_free_repo: Repo, target: str) -> None:
     repo = nix_free_repo
     (repo.root / "secrets.toml").write_text("[files]\n")
-    repo.user_config('rules = "selected.toml"\n')
+    config = repo.user_config('rules = "selected.toml"\n')
     (repo.root / "selected.toml").write_text(
         f'[files."a.age"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
     )
-    config = Path(repo.paths["HOME"]) / ".config/agesecrets/config.toml"
-    if target == "link-parent":
-        directory = config.parent.rename(config.parent.with_suffix(".real"))
-        config.parent.symlink_to(directory, target_is_directory=True)
+    if target in {"link-parent", "writable-parent", "writable-hop"}:
+        directory = config.parents[1].rename(repo.sandbox / "linked-config")
+        if target == "writable-parent":
+            directory.chmod(0o775)
+        elif target == "writable-hop":
+            untrusted = repo.sandbox / "untrusted"
+            untrusted.mkdir()
+            untrusted.chmod(0o775)
+            hop = untrusted / "hop"
+            hop.symlink_to(directory, target_is_directory=True)
+            directory = hop
+        config.parents[1].symlink_to(directory, target_is_directory=True)
     else:
         config_dir = repo.sandbox / "immutable-config"
         config_dir.mkdir()
@@ -466,13 +484,58 @@ def test_user_config_checks_symlink_chains(nix_free_repo: Repo, target: str) -> 
         alias.symlink_to(actual.name)
         config.symlink_to(alias)
     result = repo.cli("status", "--json")
-    if target == "trusted":
+    if target in {"trusted", "link-parent"}:
         assert envelope(result, "status", 0)["files"] == [
             {"name": "a.age", "status": "missing", "reason": None}
         ]
     else:
         envelope(result, "status", 2)
         assert json.loads(result.stdout)["error"]["code"] == "config"
+
+
+def test_explicit_config_works_when_home_cannot_be_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unknown_home(_cls: type[Path]) -> Path:
+        raise RuntimeError("fixture: uid has no passwd entry")
+
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(unknown_home))
+    config = load_config(Namespace(repo=str(tmp_path), rules="chosen.toml", op_timeout="2"))
+    assert config.rules == tmp_path.resolve() / "chosen.toml"
+    assert config.op_timeout == 2
+
+
+@pytest.mark.parametrize("option", ["repo", "rules", "identity"])
+def test_config_path_resolution_errors_are_structured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    loop = tmp_path / "loop"
+    resolve = Path.resolve
+
+    def resolve_or_loop(path: Path, *, strict: bool = False) -> Path:
+        if path == loop:
+            raise RuntimeError("fixture: symlink loop")
+        return resolve(path, strict=strict)
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "unused-config"))
+    monkeypatch.setattr(Path, "resolve", resolve_or_loop)
+    args = {"repo": str(tmp_path), option: str(loop)}
+    with pytest.raises(AgesecretsError, match="Cannot resolve agesecrets config path") as exc:
+        load_config(Namespace(**args))
+    assert exc.value.code == "config"
+
+
+def test_op_timeout_rejects_integer_overflow(nix_free_repo: Repo) -> None:
+    repo = nix_free_repo
+    (repo.root / "secrets.toml").write_text("[files]\n")
+    repo.user_config(f"op_timeout = {10**400}\n")
+    result = repo.cli("status", "--json")
+    envelope(result, "status", 2)
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "config"
+    assert error["message"] == "op_timeout must be a positive number."
 
 
 @pytest.mark.parametrize("source", ["cli", "env", "user", "repo"])

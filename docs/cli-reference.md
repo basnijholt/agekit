@@ -503,7 +503,7 @@ usage: agesecrets doctor [-h] [--repo REPO] [--rules RULES] [--identity IDENTITY
                          [--write-lock] [--skip-empty-recipients] [--require-pq]
                          [--no-require-pq]
 
-Check tools, Git settings, rules, recipients and backup headers.
+Check tools, Git settings, rules, recipients, ciphertext headers, and backup headers.
 
 options:
   -h, --help            show this help message and exit

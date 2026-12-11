@@ -16,6 +16,17 @@ _NATIVE = {
     "age1tag": (33, "age1tag"),
 }
 PQ_KINDS = frozenset({"age1pq", "age1tagpq"})
+STANZA_KIND = {
+    "mlkem768x25519": "age1pq",
+    "X25519": "age1",
+    "mlkem768p256tag": "age1tagpq",
+    "mlkem768p256tagv2": "age1tagpq",
+    "p256tag": "age1tag",
+    "p256tagv2": "age1tag",
+    "ssh-ed25519": "ssh-ed25519",
+    "ssh-rsa": "ssh-rsa",
+    "scrypt": "scrypt",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +36,11 @@ class Recipient:
     text: str
     kind: str
     tag: str | None = None
+
+
+def mixes_pq(kinds: set[str]) -> bool:
+    """Return whether both PQ and non-PQ kinds are present."""
+    return bool(kinds & PQ_KINDS and kinds - PQ_KINDS)
 
 
 def _bech32_length(hrp: str, encoded: str) -> int:

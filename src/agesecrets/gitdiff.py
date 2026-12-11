@@ -14,7 +14,6 @@ from .output import color_enabled
 
 _KEY = "AGESECRETS_TEXTCONV_KEY"
 _FALLBACK = b"(not decryptable with current identity)\n"
-_TEXTCONV_COMMANDS = {"diff", "log", "show", "blame", "grep"}
 _GIT_VALUES = {
     "-C",
     "-c",
@@ -43,6 +42,7 @@ _GIT_FLAGS = {
     "--icase-pathspecs",
 }
 _OUTPUT_COMMANDS = {"diff", "log", "show", "blame"}
+_TEXTCONV_COMMANDS = _OUTPUT_COMMANDS | {"grep"}
 
 
 def require_git() -> None:

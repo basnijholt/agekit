@@ -104,13 +104,12 @@ def write_new_file(path: Path, data: bytes, *, staging_dir: Path) -> None:
     stage = staging_dir / "plaintext"
     _write_private(stage, data)
     try:
-        try:
-            os.link(stage, path)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            # No atomic publication across filesystems: create the final path exclusively.
-            _write_private(path, data)
+        os.link(stage, path)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        # No atomic publication across filesystems: create the final path exclusively.
+        _write_private(path, data)
     finally:
         stage.unlink()
 

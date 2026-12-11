@@ -13,9 +13,9 @@ from .config import safe_path
 from .errors import AgesecretsError, ExitCode
 from .gitdiff import require_git
 from .header import read_header
-from .manifest import fingerprints, load_manifest
+from .manifest import LOCKFILE, fingerprints, load_manifest
 from .output import CheckFinding, Result
-from .recipients import PQ_KINDS, parse_recipient
+from .recipients import PQ_KINDS, STANZA_KIND, mixes_pq, parse_recipient
 from .rules import evaluate_rules, is_toml_rules, nix_command
 from .session import KeySession, op_skipped_for_ssh
 
@@ -31,17 +31,6 @@ _ISSUES = {
     "duplicate_recipient": "Rule repeats a recipient.",
     "mixed_recipients": "Rule mixes post-quantum and classic recipients.",
     "non_pq_recipient": "Rule contains a non-post-quantum recipient.",
-}
-_STANZA_KIND = {
-    "mlkem768x25519": "age1pq",
-    "X25519": "age1",
-    "mlkem768p256tag": "age1tagpq",
-    "mlkem768p256tagv2": "age1tagpq",
-    "p256tag": "age1tag",
-    "p256tagv2": "age1tag",
-    "ssh-ed25519": "ssh-ed25519",
-    "ssh-rsa": "ssh-rsa",
-    "scrypt": "scrypt",
 }
 _HEADER_FINDINGS = {
     "invalid_header": "Managed ciphertext has an invalid age header.",
@@ -65,7 +54,7 @@ def _header_issue(rule: "Rule", *, require_pq: bool, check_shape: bool) -> str |
         header = read_header(rule.path)
     except (OSError, ValueError):
         return "invalid_header"
-    kinds = tuple(_STANZA_KIND.get(kind, "plugin") for kind in header.stanza_types)
+    kinds = tuple(STANZA_KIND.get(kind, "plugin") for kind in header.stanza_types)
     if check_shape:
         actual = Counter(kinds)
         expected = Counter(r.kind for r in rule.recipients)
@@ -77,7 +66,7 @@ def _header_issue(rule: "Rule", *, require_pq: bool, check_shape: bool) -> str |
     return None
 
 
-def inspect_file(rule: "Rule", lock: "Manifest", *, require_pq: bool = True) -> FileStatus:
+def inspect_file(rule: "Rule", lock: "Manifest", *, require_pq: bool) -> FileStatus:
     """Classify a file by its observable shape and optional manifest entry."""
     if not rule.path.exists():
         return FileStatus(rule.name, "missing")
@@ -249,7 +238,7 @@ def _recipient_findings(config: "RepoConfig") -> list[CheckFinding]:
                     name if name.isprintable() else None,
                 )
             )
-    if kinds & PQ_KINDS and kinds - PQ_KINDS:
+    if mixes_pq(kinds):
         warnings.append(
             CheckFinding("mixed_recipients", "Recipient files mix post-quantum and classic keys.")
         )
@@ -290,7 +279,7 @@ def _lockfile_findings(config: "RepoConfig") -> tuple[list[CheckFinding], list[C
         if load_manifest(config).exists:
             return [], []
     except AgesecretsError as exc:
-        return [CheckFinding(exc.code, exc.message, "agesecrets.lock.json")], []
+        return [CheckFinding(exc.code, exc.message, LOCKFILE)], []
     return [], [
         CheckFinding("no_lockfile", "No lockfile; same-count recipient changes can go unseen.")
     ]

@@ -63,20 +63,13 @@ def _globals() -> _Parser:
         ("--op-over-ssh", "allow the 1Password CLI during SSH sessions"),
         ("--write-lock", "enable the optional ciphertext drift manifest"),
         ("--skip-empty-recipients", "skip blank recipient entries on writes"),
+        ("--require-pq", "require PQ recipients (default)"),
     ):
         parser.add_argument(flag, action="store_true", help=help_text)
-    parser.add_argument(
-        "--require-pq",
-        action="store_true",
-        dest="require_pq",
-        default=argparse.SUPPRESS,
-        help="require PQ recipients (default)",
-    )
     parser.add_argument(
         "--no-require-pq",
         action="store_false",
         dest="require_pq",
-        default=argparse.SUPPRESS,
         help="allow classical-only rules",
     )
     return parser
@@ -195,7 +188,7 @@ def _parser() -> argparse.ArgumentParser:
         )
     sub(
         "doctor",
-        "Check tools, Git settings, rules, recipients and backup headers.",
+        "Check tools, Git settings, rules, recipients, ciphertext headers, and backup headers.",
         "agesecrets doctor --json",
     )
     sub(

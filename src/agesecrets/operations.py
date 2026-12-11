@@ -1,7 +1,6 @@
 """Compose the smaller adapters into agenix read, write, and session commands."""
 
 import os
-import signal
 import subprocess
 import sys
 from collections import Counter
@@ -23,14 +22,14 @@ from .files import (
     require_regular_target,
     write_new_file,
 )
-from .gitdiff import parse_git, require_git, run_git
+from .gitdiff import GitCommand, parse_git, require_git, run_git
 from .header import read_header
 from .input import read_sources
 from .manifest import fingerprints, load_manifest
 from .output import CheckFinding, Result, emit_warning
 from .recipients import PQ_KINDS, parse_recipient
 from .rules import evaluate_rules, select_rules
-from .session import KeySession, op_enabled
+from .session import KeySession, op_enabled, run_op
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -163,6 +162,11 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     )
 
 
+def _edit_diff(cwd: Path, key: Path, updates: "list[tuple[Rule, bytes]]") -> int:
+    paths = [os.path.relpath(rule.path, cwd) for rule, _ in updates]
+    return run_git(cwd, key, GitCommand([], ["diff", "--", *paths], 1, explicit_color=False))
+
+
 def edit(config: "RepoConfig", args: "Namespace") -> Result:
     """Edit private temporary copies, then atomically replace changed ciphertexts."""
     if not args.dry_run and (config.no_input or not sys.stdin.isatty()):
@@ -195,7 +199,8 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
                 "editor_unhardened", "Editor may persist plaintext outside the session."
             )
             emit_warning(warning)
-            warnings.extend([warning] if args.json else [])
+            if args.json:
+                warnings.append(warning)
         for rule, before in originals:
             with session.temp_dir("edit-") as directory:
                 path = Path(directory) / rule.path.stem
@@ -211,12 +216,8 @@ def edit(config: "RepoConfig", args: "Namespace") -> Result:
             if after != before:
                 updates.append((rule, after))
         _write(updates, lock)
-        if updates and show_diff:
-            paths = [os.path.relpath(rule.path, config.start) for rule, _ in updates]
-            if run_git(config.start, key, parse_git(["--", *paths], diff=True)):
-                warnings.append(
-                    CheckFinding("diff_failed", "Could not display the decrypted diff.")
-                )
+        if updates and show_diff and _edit_diff(config.start, key, updates):
+            warnings.append(CheckFinding("diff_failed", "Could not display the decrypted diff."))
     report = _report([rule for rule, _ in updates], dry_run=False)
     return Result(report.data, tuple(warnings), report.lines)
 
@@ -250,9 +251,8 @@ def decrypt(config: "RepoConfig", args: "Namespace") -> int:
 
 def _op_create(config: "RepoConfig", key: Path) -> None:
     try:
-        with subprocess.Popen(  # noqa: S603
-            [  # noqa: S607
-                "op",
+        status, _ = run_op(
+            [
                 "document",
                 "create",
                 str(key),
@@ -261,19 +261,10 @@ def _op_create(config: "RepoConfig", key: Path) -> None:
                 "--file-name",
                 f"{config.name}-pq.key",
             ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        ) as process:
-            try:
-                process.communicate(timeout=config.op_timeout)
-            except BaseException:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                raise
-            if process.returncode == 0:
-                return
+            config.op_timeout,
+        )
+        if status == 0:
+            return
     except subprocess.TimeoutExpired:
         pass
     raise AgesecretsError(

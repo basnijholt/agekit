@@ -279,6 +279,31 @@ Path(sys.argv[-1]).write_bytes(b'editor cleartext\\n')""",
     assert not list(repo.runtime.iterdir())
 
 
+def test_edit_shows_diff_for_output_option_like_filename(nix_free_repo: Repo) -> None:
+    repo = nix_free_repo
+    name = "--output=fixture.age"
+    (repo.root / "secrets.toml").write_text(
+        f'[files."{name}"]\nrecipients = [{{ key = "{repo.public}" }}]\n'
+    )
+    (repo.root / ".gitattributes").write_text("*.age diff=age\n")
+    repo.encrypt(name, b"original fixture\n")
+    repo.run("git", "add", "--", name, ".gitattributes")
+    repo.run("git", "commit", "-qm", "fixture")
+    repo.paths["EDITOR"] = str(
+        repo.script(
+            "editor",
+            """import sys
+from pathlib import Path
+Path(sys.argv[-1]).write_text('edited fixture\\n')""",
+        )
+    )
+    result = repo.tty("edit", "--identity", str(repo.key), "--", name)
+    assert (result.code, result.prompts) == (0, 0), result.output
+    assert b"-original fixture" in result.output
+    assert b"+edited fixture" in result.output
+    assert not list(repo.runtime.iterdir())
+
+
 def test_exec_shares_one_unlock_with_nested_diff_and_check(revision_history: Repo) -> None:
     repo = revision_history
     result = repo.tty(
@@ -576,16 +601,16 @@ def test_exec_1password_defaults_to_local_only(repo: Repo, ssh_var: str | None) 
 
 
 @pytest.mark.parametrize(
-    ("flags", "op_env", "toml_override", "uses_op"),
+    ("flags", "op_env", "user_override", "uses_op"),
     [
         pytest.param(("--op-over-ssh",), None, False, True, id="cli"),
         pytest.param((), "1", False, True, id="environment"),
-        pytest.param((), None, True, True, id="toml"),
-        pytest.param((), "0", True, False, id="environment-over-toml"),
+        pytest.param((), None, True, True, id="user"),
+        pytest.param((), "0", True, False, id="environment-over-user"),
         pytest.param(("--op-over-ssh",), "0", False, True, id="cli-over-env"),
         pytest.param(("--no-op", "--op-over-ssh"), None, False, False, id="no-op-over-cli"),
         pytest.param(("--no-op",), "1", False, False, id="no-op-over-env"),
-        pytest.param(("--no-op",), None, True, False, id="no-op-over-toml"),
+        pytest.param(("--no-op",), None, True, False, id="no-op-over-user"),
     ],
 )
 def test_exec_ssh_1password_override_precedence(
@@ -593,7 +618,7 @@ def test_exec_ssh_1password_override_precedence(
     flags: tuple[str, ...],
     op_env: str | None,
     *,
-    toml_override: bool,
+    user_override: bool,
     uses_op: bool,
 ) -> None:
     repo.backup()
@@ -601,7 +626,7 @@ def test_exec_ssh_1password_override_precedence(
     repo.paths["SSH_CONNECTION"] = "fixture"
     if op_env is not None:
         repo.paths["AGESECRETS_OP_OVER_SSH"] = op_env
-    if toml_override:
+    if user_override:
         repo.user_config("op_over_ssh = true\n")
     result = repo.tty(*flags, "exec", "--", "sh", "-c", 'test "$AGESECRETS_SESSION" = 1')
     assert (result.code, result.prompts) == (0, 0 if uses_op else 1), result.output

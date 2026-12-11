@@ -76,11 +76,12 @@ def op_enabled(config: RepoConfig) -> bool:
     )
 
 
-def _from_op(document: str, timeout: float) -> bytes | None:
+def run_op(args: list[str], timeout: float, *, capture: bool = False) -> tuple[int, bytes | None]:
+    """Run 1Password in a process group and stop it on timeout or interruption."""
     with subprocess.Popen(  # noqa: S603
-        ["op", "document", "get", "--", document],  # noqa: S607
+        ["op", *args],  # noqa: S607
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as process:
@@ -90,7 +91,12 @@ def _from_op(document: str, timeout: float) -> bytes | None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             raise
-        return data if process.returncode == 0 else None
+        return process.returncode, data
+
+
+def _from_op(document: str, timeout: float) -> bytes | None:
+    status, data = run_op(["document", "get", "--", document], timeout, capture=True)
+    return data if status == 0 else None
 
 
 class KeySession:

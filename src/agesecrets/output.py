@@ -4,8 +4,12 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from .errors import AgesecretsError, ExitCode
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,15 +31,14 @@ class Result:
     error: AgesecretsError | None = None
 
 
-def color_enabled() -> bool:
+def color_enabled(stream: "TextIO | None" = None) -> bool:
     """Use color only on a terminal and when NO_COLOR is absent."""
-    return sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    return (stream or sys.stdout).isatty() and "NO_COLOR" not in os.environ
 
 
 def emit_warning(warning: CheckFinding) -> None:
     """Write a warning immediately, independently of structured output."""
-    ansi = sys.stderr.isatty() and "NO_COLOR" not in os.environ
-    label = "\x1b[33mwarning\x1b[0m" if ansi else "warning"
+    label = "\x1b[33mwarning\x1b[0m" if color_enabled(sys.stderr) else "warning"
     subject = f"{warning.file}: " if warning.file else ""
     print(f"{label}: {subject}{warning.message}", file=sys.stderr, flush=True)
 
@@ -67,8 +70,7 @@ def emit(command: str, result: Result, *, json_output: bool) -> int:
         for warning in result.warnings:
             emit_warning(warning)
         if error:
-            ansi = sys.stderr.isatty() and "NO_COLOR" not in os.environ
-            label = "\x1b[31merror\x1b[0m" if ansi else "error"
+            label = "\x1b[31merror\x1b[0m" if color_enabled(sys.stderr) else "error"
             print(f"agesecrets: {label}: {error.message}", file=sys.stderr)
             if error.hint:
                 print(error.hint, file=sys.stderr)

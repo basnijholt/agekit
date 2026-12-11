@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, TypeAlias
 from . import files
 from .config import is_toml_rules, relative_path, safe_path
 from .errors import AgesecretsError, ExitCode
-from .recipients import PQ_KINDS, Recipient, parse_recipient
+from .recipients import PQ_KINDS, Recipient, mixes_pq, parse_recipient
 
 if TYPE_CHECKING:
     from .config import RepoConfig
@@ -25,30 +25,19 @@ _EXPRESSION = (
     "(_: r: { publicKeys = r.publicKeys or null; armor = r.armor or false; }) (import rulesFile)"
 )
 _MAX_GROUP_VISITS = 2
+_NIX_OPTIONS = (
+    ("restrict-eval", "true"),
+    ("allow-import-from-derivation", "false"),
+    ("allowed-uris", ""),
+    ("flake-registry", ""),
+    ("accept-flake-config", "false"),
+    ("allow-unsafe-native-code-during-evaluation", "false"),
+    ("extra-experimental-features", ""),
+)
 _NIX_RESTRICTIONS = [
     "--store",
     "dummy://",
-    "--option",
-    "restrict-eval",
-    "true",
-    "--option",
-    "allow-import-from-derivation",
-    "false",
-    "--option",
-    "allowed-uris",
-    "",
-    "--option",
-    "flake-registry",
-    "",
-    "--option",
-    "accept-flake-config",
-    "false",
-    "--option",
-    "allow-unsafe-native-code-during-evaluation",
-    "false",
-    "--option",
-    "extra-experimental-features",
-    "",
+    *(arg for pair in _NIX_OPTIONS for arg in ("--option", *pair)),
 ]
 _NIX_BLOCKED_DIRS = (
     "NIX_CACHE_HOME",
@@ -98,15 +87,13 @@ class Rule:
 def _rule(base: Path, name: str, value: object, *, require_pq: bool) -> Rule:
     path = safe_path(base, name)
     if path.suffix != ".age" or name != path.relative_to(base).as_posix():
-        raise AgesecretsError(
-            "invalid_rule", "Rules must use canonical .age paths.", ExitCode.USAGE
-        )
+        raise _invalid_rule("Rules must use canonical .age paths.")
     if not isinstance(value, dict):
-        raise AgesecretsError("invalid_rule", "Malformed rule definition.", ExitCode.USAGE)
+        raise _invalid_rule("Malformed rule definition.")
     keys = value.get("publicKeys")
     armor = value.get("armor", False)
     if not isinstance(armor, bool):
-        raise AgesecretsError("invalid_rule", "Rule armor must be boolean.", ExitCode.USAGE)
+        raise _invalid_rule("Rule armor must be boolean.")
     recipients, issues = _recipients(keys, require_pq=require_pq)
     return Rule(name, path, recipients, armor, issues)
 
@@ -134,10 +121,9 @@ def _recipients(keys: object, *, require_pq: bool) -> tuple[tuple[Recipient, ...
     if not recipients and not issues:
         issues.add("empty_recipient")
     kinds = {recipient.kind for recipient in recipients.values()}
-    non_pq = kinds - PQ_KINDS
-    if non_pq and kinds & PQ_KINDS:
+    if mixes_pq(kinds):
         issues.add("mixed_recipients")
-    if non_pq and require_pq:
+    if require_pq and not kinds <= PQ_KINDS:
         issues.add("non_pq_recipient")
     return tuple(recipients.values()), tuple(sorted(issues))
 
