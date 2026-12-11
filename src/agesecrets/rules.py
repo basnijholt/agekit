@@ -26,6 +26,8 @@ _EXPRESSION = (
 )
 _MAX_GROUP_VISITS = 2
 _NIX_RESTRICTIONS = [
+    "--store",
+    "dummy://",
     "--option",
     "restrict-eval",
     "true",
@@ -35,7 +37,20 @@ _NIX_RESTRICTIONS = [
     "--option",
     "allowed-uris",
     "",
+    "--option",
+    "flake-registry",
+    "",
+    "--option",
+    "accept-flake-config",
+    "false",
+    "--option",
+    "allow-unsafe-native-code-during-evaluation",
+    "false",
+    "--option",
+    "extra-experimental-features",
+    "",
 ]
+_NIX_HOME_VARS = ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
 _TomlTree: TypeAlias = tuple["str | _TomlTree", ...]
 
 
@@ -243,12 +258,16 @@ def nix_command() -> list[str]:
             "--strict",
             "--json",
             "--readonly-mode",
+            "--option",
+            "experimental-features",
+            "",
             *_NIX_RESTRICTIONS,
         ]
     if shutil.which("nix"):
         return [
             "nix",
-            "--extra-experimental-features",
+            "--option",
+            "experimental-features",
             "nix-command",
             "eval",
             "--json",
@@ -259,27 +278,14 @@ def nix_command() -> list[str]:
     raise AgesecretsError("missing_nix", "Install nix-instantiate or nix.", ExitCode.DEPENDENCY)
 
 
-def _check_nix_tree(base: Path) -> None:
-    # Nix checks the lexical path of a file: URI, then a fetcher can open it
-    # without the restricted evaluator's symlink checks. Don't allow any links
-    # under the directory passed to -I, even links to other in-tree paths.
-    pending = [base]
-    try:
-        while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if entry.is_symlink():
-                        raise AgesecretsError(
-                            "rules_eval",
-                            "Nix rules directory cannot contain symlinks.",
-                            ExitCode.USAGE,
-                        )
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
-    except OSError:
-        raise AgesecretsError(
-            "rules_eval", "Could not verify the Nix rules directory.", ExitCode.USAGE
-        ) from None
+def _nix_environment() -> dict[str, str]:
+    child = os.environ.copy()
+    child.pop("NIX_CONFIG", None)
+    child.pop("NIX_USER_CONF_FILES", None)
+    child["NIX_PATH"] = ""
+    # In addition to blocking user config/registries, make fetcher cache paths unusable.
+    child.update(dict.fromkeys(_NIX_HOME_VARS, os.devnull))
+    return child
 
 
 def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
@@ -292,7 +298,6 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     if is_toml_rules(config.selected_rules):
         return _toml_rules(rules, require_pq=config.require_pq)
     command = nix_command()
-    _check_nix_tree(rules.parent)
     args = ["--argstr", "rulesFile", str(rules), "--expr", _EXPRESSION]
     if command[0] == "nix":
         # nix eval needs attribute selection to auto-call the function with --argstr.
@@ -301,7 +306,7 @@ def evaluate_rules(config: "RepoConfig") -> dict[str, Rule]:
     result = subprocess.run(  # noqa: S603
         [*command, "-I", f"agesecrets-rules={rules.parent}", *args],
         cwd=rules.parent,
-        env=os.environ | {"NIX_PATH": ""},
+        env=_nix_environment(),
         capture_output=True,
         stdin=subprocess.DEVNULL,
         start_new_session=True,

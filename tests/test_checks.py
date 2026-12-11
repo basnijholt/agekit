@@ -288,6 +288,37 @@ def test_rekey_does_not_report_recipient_deltas_from_mismatched_lock(
     ]
 
 
+@pytest.mark.parametrize("tracked_b", [False, True], ids=["missing-entry", "ciphertext-changed"])
+def test_stale_rekey_names_skipped_unverified_files(repo: Repo, *, tracked_b: bool) -> None:
+    repo.rules({"a.age": [repo.public], "b.age": [repo.public]})
+    for name in ("a", "b") if tracked_b else ("a",):
+        envelope(
+            repo.cli("set", name, "--stdin", "--write-lock", "--json", data=b"tracked"), "set", 0
+        )
+    b = repo.encrypt("b.age", b"untracked ciphertext")
+    before = b.read_bytes()
+    calls = repo.fake_op()
+    assert _states(repo) == {"a.age": "ok", "b.age": "unverified"}
+    args = ("rekey", "--stale-only")
+    report = repo.cli(*args, "--json")
+    assert envelope(report, "rekey", 0)["files"] == []
+    assert json.loads(report.stdout)["warnings"] == [
+        {
+            "code": "unverified",
+            "message": "Skipped unverified ciphertext; run agesecrets rekey without --stale-only.",
+            "file": "b.age",
+        }
+    ]
+    text = repo.cli(*args)
+    assert text.returncode == 0
+    assert b"b.age: Skipped unverified ciphertext" in text.stderr
+    assert b"agesecrets rekey without --stale-only" in text.stderr
+    assert not calls.exists()
+    assert b.read_bytes() == before
+    envelope(repo.cli("rekey", "b", "--identity", str(repo.key), "--json"), "rekey", 0)
+    assert _states(repo) == {"a.age": "ok", "b.age": "ok"}
+
+
 def test_stale_rekey_warns_before_creating_first_lockfile(repo: Repo) -> None:
     repo.rules({"a.age": [repo.public]}, armor=True)
     repo.encrypt("a.age", b"needs armor")

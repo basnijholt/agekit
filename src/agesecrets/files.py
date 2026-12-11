@@ -4,7 +4,7 @@ import errno
 import os
 import stat
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,12 +25,14 @@ _UNSUPPORTED_DIR_SYNC = {
 }
 
 
+def _open_private(path: Path) -> int:
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+
+
 @contextmanager
 def private_file(path: Path) -> "Generator[BinaryIO, None, None]":
     """Create a new owner-only file without opening existing paths or symlinks."""
-    with os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb"
-    ) as stream:
+    with os.fdopen(_open_private(path), "wb") as stream:
         yield stream
 
 
@@ -80,10 +82,20 @@ def check_target_conflicts(paths: "Iterable[Path]") -> None:
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    with private_file(path) as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    fd = _open_private(path)
+    try:
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        # Only remove the file if its exclusive creation succeeded.
+        with suppress(OSError):
+            path.unlink()
+        raise
 
 
 def write_new_file(path: Path, data: bytes, *, staging_dir: Path) -> None:

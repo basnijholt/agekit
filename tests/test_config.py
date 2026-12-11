@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -80,56 +82,60 @@ os.execv({str(real)!r}, [{str(real)!r}, *sys.argv[1:]])""",
     envelope(repo.cli("status", "--json"), "status", 5)
 
 
-@pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
-def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
+def _capture_nix(repo: Repo, evaluator: str) -> tuple[Path, Path, Path]:
     bin_dir = repo.sandbox / "bin"
-    if not (bin_dir / evaluator).exists():
-        pytest.skip(f"{evaluator} is not installed")
-    classic = bin_dir / "nix-instantiate"
-    repo.paths["NIX_REMOTE"] = f"local?root={repo.sandbox / 'nix-store'}"
-    # Register just the .drv in an isolated store. Without it, read-only mode
-    # can fail on the missing .drv before Nix even checks the IFD policy.
-    drv = (
-        'builtins.derivation { name = "fixture"; system = builtins.currentSystem; '
-        'builder = "/nonexistent-fixture-builder"; }'
-    )
-    if classic.exists():
-        repo.run("nix-instantiate", "--no-gc-warning", "--expr", drv)
-    else:
-        repo.run(
-            "nix",
-            "--extra-experimental-features",
-            "nix-command",
-            "eval",
-            "--impure",
-            "--raw",
-            "--expr",
-            f"({drv}).drvPath",
-        )
-    if evaluator == "nix":
-        classic.unlink(missing_ok=True)
-    diagnostics = repo.sandbox / "nix-stderr"
     binary = bin_dir / evaluator
+    if not binary.exists():
+        pytest.skip(f"{evaluator} is not installed")
+    if evaluator == "nix":
+        (bin_dir / "nix-instantiate").unlink(missing_ok=True)
+    diagnostics = repo.sandbox / "nix-stderr"
+    invocation = repo.sandbox / "nix-argv"
     real = binary.readlink()
     binary.unlink()
     repo.script(
         evaluator,
-        f"""import subprocess, sys
+        f"""import json, os, subprocess, sys
 from pathlib import Path
+assert os.environ['NIX_PATH'] == ''
+assert 'NIX_CONFIG' not in os.environ and 'NIX_USER_CONF_FILES' not in os.environ
+for key in ('HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME'):
+    assert os.environ[key] == os.devnull, key
+Path({str(invocation)!r}).write_text(json.dumps(sys.argv[1:]))
 result = subprocess.run([{str(real)!r}, *sys.argv[1:]], capture_output=True, check=False)
 Path({str(diagnostics)!r}).write_bytes(result.stderr)
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
 raise SystemExit(result.returncode)""",
     )
+    return real, diagnostics, invocation
+
+
+@pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
+def test_nix_rules_are_restricted(repo: Repo, evaluator: str) -> None:
+    _, diagnostics, _ = _capture_nix(repo, evaluator)
     policy = repo.root / "policy"
     recipients = policy / "recipients"
     recipients.mkdir(parents=True)
     (recipients / "public.txt").write_text(repo.public)
-    (policy / "inventory.nix").write_text("builtins.readFile ./recipients/public.txt")
-    outside = repo.root / "outside.txt"
-    outside.write_text(repo.public)  # Harmless canary; reading it would produce a valid rule.
-    repo.paths["NIX_PATH"] = f"outside={repo.root}"
+    (recipients / "alias.txt").symlink_to("public.txt")
+    (policy / "inventory.nix").write_text("builtins.readFile ./recipients/alias.txt")
+    outside = repo.root / "outside"
+    outside.mkdir()
+    public = outside / "public.txt"
+    public.write_text(repo.public)
+    archive = outside / "public.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(public, arcname="public.txt")
+    (policy / "result").symlink_to(outside, target_is_directory=True)
+    (policy / "external.txt").symlink_to(public)
+    (policy / "external.tar.gz").symlink_to(archive)
+    user_conf = repo.sandbox / "nix.conf"
+    flags = "extra-experimental-features = flakes fetch-tree"
+    user_conf.write_text(flags)
+    repo.paths.update(
+        NIX_PATH=f"outside={outside}", NIX_CONFIG=flags, NIX_USER_CONF_FILES=str(user_conf)
+    )
     rules = policy / "secrets.nix"
     rules.write_text('{ "a.age".publicKeys = [ (import ./inventory.nix) ]; }')
     opts = ("status", "--rules", str(rules), "--json")
@@ -137,16 +143,31 @@ raise SystemExit(result.returncode)""",
         {"name": "a.age", "status": "missing", "reason": None}
     ]
     remote_url = "https://agesecrets-fixture.invalid/public.txt"
+    file_url = json.dumps((policy / "external.txt").as_uri())
+    tar_url = json.dumps((policy / "external.tar.gz").as_uri())
+    restricted = "is forbidden in restricted mode"
+    no_cache = rf"{re.escape(os.devnull)}/nix[^\n]*Not a directory"
+    missing_fetch_tree = "attribute 'fetchTree' missing"
     for expression, denial in (
-        ("builtins.readFile ../outside.txt", "is forbidden in restricted mode"),
-        ("builtins.readFile <outside/outside.txt>", "was not found in the Nix search path"),
+        ("builtins.readFile ../outside/public.txt", restricted),
+        ("builtins.readFile <outside/public.txt>", "was not found in the Nix search path"),
+        ("builtins.readFile ./external.txt", restricted),
+        ('builtins.hashFile "sha256" ./external.txt', restricted),
+        ("builtins.readDir ./result", restricted),
         (
-            f'builtins.fetchurl "{remote_url}"',
-            f"access to URI '{remote_url}' is forbidden in restricted mode",
+            f"builtins.fetchurl {file_url}",
+            rf"addToStore.*dummy://|dummy://.*addToStore|{restricted}|{no_cache}",
+        ),
+        (f"builtins.fetchTarball {tar_url}", rf"fetcher-locks|tarball-cache-v2|{no_cache}"),
+        (f"builtins.fetchTree {file_url}", missing_fetch_tree),
+        ('builtins.fetchTree { type = "indirect"; id = "nixpkgs"; }', missing_fetch_tree),
+        (
+            'builtins.getFlake "nixpkgs"',
+            "experimental Nix feature 'flakes' is disabled|attribute 'getFlake' missing",
         ),
         (
-            f"import ({drv})",
-            "because the option 'allow-import-from-derivation' is disabled",
+            f'builtins.fetchurl "{remote_url}"',
+            f"access to URI '{re.escape(remote_url)}' {restricted}",
         ),
     ):
         diagnostics.unlink()
@@ -154,55 +175,81 @@ raise SystemExit(result.returncode)""",
         result = repo.cli(*opts)
         envelope(result, "status", 2)
         assert json.loads(result.stdout)["error"]["code"] == "rules_eval", expression
-        assert denial in diagnostics.read_text()
+        stderr = diagnostics.read_text()
+        assert re.search(denial, stderr), (expression, stderr)
 
 
 @pytest.mark.parametrize("evaluator", ["nix-instantiate", "nix"])
-@pytest.mark.parametrize("fetcher", ["fetchurl", "fetchTree"])
-def test_nix_rejects_file_fetch_from_symlink(repo: Repo, evaluator: str, fetcher: str) -> None:
-    bin_dir = repo.sandbox / "bin"
-    if not (bin_dir / evaluator).exists():
-        pytest.skip(f"{evaluator} is not installed")
-    if evaluator == "nix":
-        (bin_dir / "nix-instantiate").unlink(missing_ok=True)
-    policy = repo.root / "policy"
-    (policy / "recipients").mkdir(parents=True)
-    outside = repo.sandbox / "public.txt"
-    outside.write_text(repo.public)
-    link = policy / "recipients/link.txt"
-    link.symlink_to(outside)
-    url = json.dumps(link.as_uri())
-    fetched = (
-        f"builtins.fetchurl {url}"
-        if fetcher == "fetchurl"
-        else f'(builtins.fetchTree {{ type = "file"; url = {url}; }}).outPath'
+def test_nix_rules_deny_import_from_derivation(repo: Repo, evaluator: str) -> None:
+    real, diagnostics, invocation = _capture_nix(repo, evaluator)
+    drv = (
+        'builtins.derivation { name = "fixture"; system = builtins.currentSystem; '
+        'builder = "/nonexistent-fixture-builder"; }'
     )
-    rules = policy / "secrets.nix"
-    rules.write_text(f'{{ "a.age".publicKeys = [ (builtins.readFile ({fetched})) ]; }}')
-    result = repo.cli("status", "--rules", str(rules), "--json")
+    (repo.root / "secrets.nix").write_text(f'{{ "a.age".publicKeys = [ (import ({drv})) ]; }}')
+    result = repo.cli("status", "--json")
     envelope(result, "status", 2)
-    error = json.loads(result.stdout)["error"]
-    assert error["code"] == "rules_eval"
-    assert "cannot contain symlinks" in error["message"]
+    assert json.loads(result.stdout)["error"]["code"] == "rules_eval"
+    assert re.search(r"error: path '.*-fixture\.drv' is not valid", diagnostics.read_text())
+
+    # The dummy store denies IFD before Nix reaches its policy check. Replay the
+    # exact evaluator arguments with only the store changed, and register just
+    # the synthetic .drv there to reach that check without running a builder.
+    fixture_store = f"local?root={repo.sandbox / 'nix-store'}"
+    register = (
+        ["--no-gc-warning", "--expr", drv]
+        if evaluator == "nix-instantiate"
+        else [
+            "--option",
+            "experimental-features",
+            "nix-command",
+            "eval",
+            "--impure",
+            "--raw",
+            "--expr",
+            f"({drv}).drvPath",
+        ]
+    )
+    repo.run(str(real), "--store", fixture_store, *register)
+    argv: list[str] = json.loads(invocation.read_text())
+    store_value = argv.index("--store") + 1
+    assert argv[store_value] == "dummy://"
+    argv[store_value] = fixture_store
+    denied = repo.run(str(real), *argv, check=False)
+    assert denied.returncode != 0
+    assert b"because the option 'allow-import-from-derivation' is disabled" in denied.stderr
 
 
-@pytest.mark.parametrize(
-    "target", ["../x.age", "/explicitly-unsafe.age", "secrets/link.age", "secrets/folder/x.age"]
-)
+@pytest.mark.parametrize("target", ["../x.age", "/explicitly-unsafe.age", "x.age", "folder/x.age"])
 def test_unsafe_rule_paths_and_symlinks_fail_closed(repo: Repo, target: str) -> None:
-    secrets = repo.root / "secrets"
-    secrets.mkdir()
     outside = repo.sandbox / "outside"
     outside.mkdir()
     canary = outside / "x.age"
     canary.write_bytes(b"not a ciphertext")
-    (secrets / "link.age").symlink_to(canary)
-    (secrets / "folder").symlink_to(outside, target_is_directory=True)
+    if target == "x.age":
+        (repo.root / "x.age").symlink_to(canary)
+    elif target == "folder/x.age":
+        (repo.root / "folder").symlink_to(outside, target_is_directory=True)
+    symlink = not target.startswith(("..", "/"))
+    message = (
+        "Repository paths cannot use symlinks."
+        if symlink
+        else "Expected a safe relative repository path."
+    )
     repo.rules({target: [repo.public]})
-    envelope(repo.cli("status", "--json"), "status", 2)
-    assert canary.read_bytes() == b"not a ciphertext"
+    rejected_rule = repo.cli("status", "--json")
+    envelope(rejected_rule, "status", 2)
+    assert json.loads(rejected_rule.stdout)["error"] == {
+        "code": "unsafe_path",
+        "message": message,
+        "hint": None,
+    }
     repo.rules({"safe.age": [repo.public]})
-    envelope(repo.cli("set", target, "--stdin", "--json", data=b"no"), "set", 2)
+    rejected_target = repo.cli("set", target, "--stdin", "--json", data=b"no")
+    envelope(rejected_target, "set", 2)
+    target_message = "Unknown, ambiguous, or duplicate rule target." if symlink else message
+    assert json.loads(rejected_target.stdout)["error"]["message"] == target_message
+    assert canary.read_bytes() == b"not a ciphertext"
     assert not (repo.root / "safe.age").exists()
 
 
@@ -247,11 +294,18 @@ def test_repo_config_cannot_set_user_only_settings(nix_free_repo: Repo, setting:
 def test_repo_config_requires_safe_rules_paths(nix_free_repo: Repo, path: str) -> None:
     repo = nix_free_repo
     (repo.root / "secrets.toml").write_text("[files]\n")
-    (repo.root / "link.toml").symlink_to("secrets.toml")
+    if path == "link.toml":
+        (repo.root / path).symlink_to("secrets.toml")
     (repo.root / ".agesecrets.toml").write_text(f"rules = {json.dumps(path)}\n")
     result = repo.cli("status", "--json")
     envelope(result, "status", 2)
-    assert json.loads(result.stdout)["error"]["code"] == "unsafe_path"
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "unsafe_path"
+    assert error["message"] == (
+        "Repository paths cannot use symlinks."
+        if path == "link.toml"
+        else "Expected a safe relative repository path."
+    )
 
 
 @pytest.mark.parametrize("xdg", [None, "absolute", "relative"])

@@ -162,6 +162,37 @@ def test_public_replacements_respect_umask_and_sync(
     assert synced == [("file", 1), ("file", 2), ("dir", tmp_path.stat().st_ino), ("file", 7)]
 
 
+def test_cross_device_output_cleans_up_after_fsync_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    dest = tmp_path / "out" / "plaintext"
+    actual_fsync = os.fsync
+
+    def cross_device(_stage: Path, _dest: Path) -> None:
+        raise OSError(errno.EXDEV, "fixture: separate filesystems")
+
+    def fail_after_create(fd: int) -> None:
+        if dest.exists():
+            assert dest.read_bytes() == _CANARY
+            raise OSError(errno.EIO, "fixture: destination fsync failed")
+        actual_fsync(fd)
+
+    monkeypatch.setattr(os, "link", cross_device)
+    monkeypatch.setattr(os, "fsync", fail_after_create)
+    with pytest.raises(OSError, match="destination fsync failed") as exc:
+        write_new_file(dest, _CANARY, staging_dir=staging)
+    assert exc.value.errno == errno.EIO
+    assert not dest.exists()
+    assert not list(staging.iterdir())
+    assert not list(dest.parent.iterdir())
+    monkeypatch.setattr(os, "fsync", actual_fsync)
+    write_new_file(dest, _CANARY, staging_dir=staging)
+    assert dest.read_bytes() == _CANARY
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+
+
 @pytest.mark.parametrize("number", [errno.EINVAL, errno.ENOTSUP, errno.EIO])
 def test_directory_fsync_only_ignores_unsupported_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int
@@ -427,7 +458,10 @@ def test_rekey_without_lockfile_reports_untracked_counts_and_warns_on_stale_only
         "missing": [],
         "changes": [],
     }
-    assert [w["code"] for w in json.loads(stale.stdout)["warnings"]] == ["no_lockfile"]
+    assert [(w["code"], w["file"]) for w in json.loads(stale.stdout)["warnings"]] == [
+        ("no_lockfile", None),
+        ("unverified", "a.age"),
+    ]
 
     planned = repo.cli("rekey", "--dry-run", "--json")
     assert envelope(planned, "rekey", 0)["changes"] == [

@@ -108,6 +108,26 @@ def _recipient_change(rule: "Rule", lock: "Manifest") -> tuple[dict[str, object]
     return change, summary
 
 
+def _stale_targets(
+    targets: "list[Rule]", lock: "Manifest", *, require_pq: bool
+) -> "tuple[list[Rule], list[CheckFinding]]":
+    stale = []
+    warnings = []
+    for rule in targets:
+        status = inspect_file(rule, lock, require_pq=require_pq).status
+        if status == "stale":
+            stale.append(rule)
+        elif status in {"unverified", "shape_ok"}:
+            warnings.append(
+                CheckFinding(
+                    "unverified",
+                    "Skipped unverified ciphertext; run agesecrets rekey without --stale-only.",
+                    rule.name,
+                )
+            )
+    return stale, warnings
+
+
 def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     """Decrypt all targets successfully before encrypting or staging any update."""
     rules = evaluate_rules(config)
@@ -115,12 +135,16 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
     missing = [rule.name for rule in selected if not rule.path.exists()]
     targets = [rule for rule in selected if rule.path.exists()]
     lock = load_manifest(config)
+    warnings = [CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing]
     if args.stale_only:
-        targets = [
-            rule
-            for rule in targets
-            if inspect_file(rule, lock, require_pq=config.require_pq).status == "stale"
-        ]
+        if not lock.exists:
+            warnings.append(
+                CheckFinding(
+                    "no_lockfile", "No lockfile; --stale-only can miss recipient rotations."
+                )
+            )
+        targets, skipped = _stale_targets(targets, lock, require_pq=config.require_pq)
+        warnings.extend(skipped)
     _preflight(targets, config)
     changes = [_recipient_change(rule, lock) for rule in targets]
     if targets and not args.dry_run:
@@ -130,11 +154,6 @@ def rekey(config: "RepoConfig", args: "Namespace") -> Result:
             key = session.identity
             _write([(rule, age.decrypt_bytes(rule.path, key)) for rule in targets], lock)
     report = _report(targets, dry_run=args.dry_run)
-    warnings = [CheckFinding("missing", "Skipped missing ciphertext.", name) for name in missing]
-    if args.stale_only and not lock.exists:
-        warnings.append(
-            CheckFinding("no_lockfile", "No lockfile; --stale-only can miss recipient rotations.")
-        )
     return Result(
         report.data | {"missing": missing, "changes": [change for change, _ in changes]},
         tuple(warnings),

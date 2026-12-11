@@ -81,7 +81,7 @@ flowchart LR
 | `init [EXISTING_KEY]` | 0 | Generate or import a PQ key; create the backup with two passphrase prompts. Add `--no-op` to skip 1Password. |
 | `set NAME --stdin` | 0 | Encrypt bytes using only public keys. Also supports files and batches. |
 | `edit NAME [NAME ...]` | 1 | Edit files with `$VISUAL` / `$EDITOR`. `vi`, Vim, and Neovim start without user config or persistent history; other editors get a warning. `--no-diff` suppresses the final decrypted diff. |
-| `rekey [NAME ...]` | 1 | Rotate existing ciphertexts to their current rules and report recipient changes per file. `--stale-only` limits writes to detected drift and warns when the lockfile is inactive. |
+| `rekey [NAME ...]` | 1 | Rotate existing ciphertexts to their current rules and report recipient changes per file. `--stale-only` limits writes to detected drift and warns about skipped unverified ciphertexts. |
 | `decrypt NAME --stdout` or `decrypt NAME -o FILE` | 1 | Explicitly release plaintext. File output must be new, is owner-only, and cannot target a managed ciphertext. |
 | `diff [GIT_ARGS...]` / `git [GIT_ARGS...]` | 0–1 | Decrypted textconv only for `diff` or `git diff/log/show/blame/grep`. Decrypted diffs reject `--output`. Other Git commands, including `commit -v`, do not unlock. No textconv cache. |
 | `status` / `list` | 0 | Inspect public shape and optional lockfile drift. |
